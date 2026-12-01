@@ -149,3 +149,20 @@ The existing library refresh used Forge's global project-operation worker, disab
 - All 1,414 saved files matched the baseline SHA-256 inventory. Repository configuration stayed unchanged. All three hosting repositories remained at `abb49ba088e17426c72042d20b5cec67e1fc1069`.
 - Updated portable package: `release/dist/LetterSmith-Saved-Letters-Fix-20261022/LetterSmith.exe`, SHA-256 `ffdbfe230f2cecfd14bc0f1c1240d17eaf531c4f870989487d7f263323c8bd6a`. Standard package validation passed and all 3,580 copied package files matched the build output. All 610 snapshotted build inputs still matched the checkout after building.
 - Logs, source/package manifests, and live-check results are under `.test-output/github-library-fix/`. Native interaction with this new package remains pending while older LetterSmith instances are open; the live UI check above used an isolated offscreen fixture, not the user's active project.
+
+## Local access during GitHub downloads — October 24, 2026
+
+The discovery fix did not cover opening remote letters: downloads still entered `SavedProjectsController._run`, which set Forge's global busy state and disabled the local library. Downloads now use a separately tracked Qt worker through the existing `_TaskWorker` and `GitHubLibrary` services. Local opening and saving remain available. Existing downloaded presentations open directly without another network request, including while another download is pending.
+
+Downloads have ten-second socket timeouts, a two-minute overall deadline, account/generation cancellation, and tracked shutdown. Retrying waits for the previous worker to finish. Automatic opening checks the original selection and active project/session revision so a completed download cannot replace a newer local selection or edits. Download/import validation, conflict protection, storage badges, and explicit backup behavior are retained.
+
+Changed source: `github_library_ui.py`. Regression coverage was added to the existing `test/test_github_library.py`.
+
+Verification:
+
+- All 35 library tests passed. They cover normal discovery and automatic opening, slow discovery/downloads, offline/network/service/authentication failures, timeout/retry, local-only and mixed libraries, opening and saving local projects during downloads, late-result suppression, account changes, cancellation, and shutdown. GitHub responses are controlled fixtures; these tests do not claim a new live-account acceptance run.
+- Four additional Windows-platform Qt UI checks passed, using real widgets, clicks, local project loading/saving, and background workers in isolated temporary profiles. They cover stalled editable/presentation downloads, normal remote opening, failure/retry, and immediate access to an already-downloaded presentation.
+- The broader save/restore/publishing/migration/TLS run passed 182 of 183 tests. The remaining legacy test compared a Windows short temporary path with its resolved long path. Rerunning its complete 32-test module with a normalized temporary root passed all 32; no application or legacy-test changes were needed.
+- `git diff --check` passed. Logs: `.test-output/github-download-tests.log`, `github-download-native-ui.log`, `github-download-regressions.log`, and `github-download-legacy-restore.log`.
+- Rebuilt the existing portable package in place at `release/dist/LetterSmith-Saved-Letters-Fix-20261022/LetterSmith.exe`. All 611 snapshotted build inputs matched the checkout and all 3,580 delivered package files matched the validated build. Executable SHA-256: `a54e061015ffc8088a4b5bfefe85109273d5e40aa688f923d60700dca9380b2d`. The existing PyInstaller 6.22.3 installation was repaired at the same version because its bootloader was missing.
+- Packaged startup reached the responsive first-run **Letter Smith Beta Diagnostics** dialog in an isolated profile; the test process was closed afterward. Full packaged onboarding and a live GitHub download were not exercised. The four native interaction checks above exercised the updated source UI. Build and launch evidence is under `.test-output/github-download-fix/`.
