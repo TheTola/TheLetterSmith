@@ -297,6 +297,7 @@ class GitHubPagesPublisher(Publisher):
         cancelled: Callable[[], bool] = lambda: False,
         verification_timeout: int = 180,
         persist_publication: bool = True,
+        progress: Callable[[str], None] | None = None,
     ) -> None:
         self.project_root = Path(project_root).resolve()
         self.settings = SettingsStore(self.project_root)
@@ -311,6 +312,7 @@ class GitHubPagesPublisher(Publisher):
         self.cancelled = cancelled
         self.verification_timeout = max(1, int(verification_timeout))
         self.persist_publication = bool(persist_publication)
+        self.progress = progress or (lambda detail: None)
         self.destination_store = DestinationStore(self.project_root)
         self.destination = None
 
@@ -368,6 +370,7 @@ class GitHubPagesPublisher(Publisher):
         )
 
     def publish(self, build_dir: Path, metadata: dict) -> PublishResult:
+        self.progress("1 of 3 · Checking the letter and publishing access…")
         metadata = self._migrated_metadata(metadata)
         build = Path(build_dir).resolve()
         owner = self.session.account.login
@@ -498,6 +501,7 @@ class GitHubPagesPublisher(Publisher):
                 sort_keys=True,
                 separators=(",", ":"),
             ).encode("utf-8")
+            self.progress("2 of 3 · Uploading the letter…")
             updates = self._tree_updates(
                 owner,
                 repository_name,
@@ -544,6 +548,7 @@ class GitHubPagesPublisher(Publisher):
             )
             url = self.destination.url(public_path)
             index_bytes = (build / "index.html").read_bytes()
+            self.progress("3 of 3 · Waiting for the public page and verifying its contents…")
             if not self._verify_publication(url, marker, index_bytes, nonce):
                 raise GitHubOperationError(
                     "publication_timeout",

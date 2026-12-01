@@ -49,7 +49,7 @@ class PageViewerTests(unittest.TestCase):
         self.fail(f"Viewer did not reach expected state: {source}")
 
     @contextmanager
-    def canonical_view(self, pages, *, transition=None, initial_muted=None, initial_volume=0, reduced_motion=True, seed_sfx=False):
+    def canonical_view(self, pages, *, transition=None, initial_muted=None, initial_volume=0, reduced_motion=True, seed_sfx=False, phone=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             gallery = root / "gallery/pages"
@@ -78,11 +78,11 @@ class PageViewerTests(unittest.TestCase):
             (root / "index.html").write_text(template_for_project_pages(pages, template_html=shell, transition=transition), encoding="utf-8")
             (root / "styles.css").write_text(TEMPLATE_CSS, encoding="utf-8")
             (root / "script.js").write_text(TEMPLATE_JS, encoding="utf-8")
-            with self.output_view(root / "index.html", reduced_motion=reduced_motion):
+            with self.output_view(root / "index.html", reduced_motion=reduced_motion, phone=phone):
                 yield root
 
     @contextmanager
-    def output_view(self, entry, *, native_start=False, reduced_motion=True):
+    def output_view(self, entry, *, native_start=False, reduced_motion=True, phone=False):
         self.view = QWebEngineView()
         self.view.resize(1000, 700)
         script = QWebEngineScript()
@@ -102,6 +102,8 @@ class PageViewerTests(unittest.TestCase):
               ? {matches:REDUCED_MOTION, addEventListener(){}, removeEventListener(){}}
               : nativeMatch(query);
         '''.replace("REDUCED_MOTION", str(reduced_motion).lower()))
+        if phone:
+            script.setSourceCode("Object.defineProperty(navigator, 'userAgent', {get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile'});\n" + script.sourceCode())
         self.view.page().scripts().insert(script)
         self.view.show()
         try:
@@ -117,7 +119,7 @@ class PageViewerTests(unittest.TestCase):
                 self.wait_for("return Number(getComputedStyle(document.getElementById('curtain-overlay')).opacity) > .99;")
                 QtTest.QTest.mouseClick(self.view.focusProxy() or self.view, QtCore.Qt.LeftButton, pos=QtCore.QPoint(500, 350))
             else:
-                self.js("document.getElementById('curtain-overlay').click(); return true;")
+                self.js("document.getElementById('phone-open').click(); return true;" if phone else "document.getElementById('curtain-overlay').click(); return true;")
             # Trusted input plays the bundled intro sound before unlocking navigation.
             self.wait_for("return !document.getElementById('next').disabled;", 20000 if native_start else 6000)
             self.wait_for("return Number(getComputedStyle(document.getElementById('slideshow')).opacity) > .99;")
@@ -127,6 +129,25 @@ class PageViewerTests(unittest.TestCase):
             self.view.close()
             self.view.deleteLater()
             self.app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+    def test_mobile_controls_have_readable_touch_targets(self):
+        pages = [{"id": "cover", "type": "cover", "name": "Opening", "source": "gallery/pages/cover.png"},
+                 {"id": "end", "type": "end_page", "name": "Ending", "source": "gallery/pages/end.png"}]
+        with self.canonical_view(pages, phone=True):
+            for width, height in ((390, 844), (320, 568), (844, 390)):
+                self.view.resize(width, height)
+                self.wait_for(f"return innerWidth === {width} && innerHeight === {height};")
+                QtTest.QTest.qWait(200)
+                sizes = self.js("return ['mute-button','restart-button','fullscreen-button','next','prev','phone-open','phone-start-sound','phone-finish','volume-icon'].map(id => document.getElementById(id)).filter(el => el && getComputedStyle(el).visibility !== 'hidden').map(el => {const r=el.getBoundingClientRect();return [r.width,r.height,el.id];}).filter(([w,h]) => w > 0 && h > 0);")
+                self.assertGreaterEqual(len(sizes), 2)
+                for w, h, control in sizes:
+                    self.assertGreaterEqual(w, 44, (width, height, control))
+                    self.assertGreaterEqual(h, 44, (width, height, control))
+                self.assertTrue(self.js("return document.documentElement.scrollWidth <= window.innerWidth;"))
+            self.assertTrue(self.js("return document.getElementById('loading-status').hidden;"))
+            before = self.js("return document.getElementById('mute-button').getAttribute('aria-pressed');")
+            self.js("document.getElementById('mute-button').click(); return true;")
+            self.assertNotEqual(self.js("return document.getElementById('mute-button').getAttribute('aria-pressed');"), before)
 
     def test_canonical_messages_keep_identity_formatting_and_navigation(self):
         pages = [

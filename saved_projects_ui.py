@@ -266,6 +266,13 @@ class SavedProjectsController(QtCore.QObject):
     def save(self, _checked=False, *, copy=False, after=None, finished=None):
         if self.forge._busy or not self._flush():
             return False
+        if self.service.is_test_recipient():
+            self._status("Project saved.")
+            if after is not None:
+                QtCore.QTimer.singleShot(0, after)
+            if finished is not None:
+                finished(True)
+            return True
         try:
             title = None
             if copy:
@@ -283,6 +290,12 @@ class SavedProjectsController(QtCore.QObject):
         feedback("Saving…")
 
         def saved(stored):
+            if not stored.revision:
+                self._status("Project saved.")
+                feedback("TEST · temporary")
+                if finished is not None:
+                    finished(False)
+                return
             current = self.service.complete_editable_save(capture, stored)
             if current and dirty is not None:
                 dirty.mark_saved(expected_revision=dirty_revision)

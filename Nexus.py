@@ -818,8 +818,9 @@ class TitleBar(QtWidgets.QWidget):
         self._project_title = ""
         self._project_dirty = False
         layout.addWidget(self.title_label)
-        self.save_indicator = QtWidgets.QLabel("Saved", self)
-        self.save_indicator.setAccessibleName("Project save status")
+        self.save_indicator = QtWidgets.QLabel("Unsaved changes", self)
+        self.save_indicator.setAccessibleName("Project save and publication status")
+        self.save_indicator.setToolTip("Saving keeps a copy on this computer. Publishing updates the public link. Publish again to put later edits online.")
         layout.addWidget(self.save_indicator)
         layout.addStretch()
 
@@ -2888,7 +2889,8 @@ class Nexus(QtWidgets.QMainWindow):
         unsaved = controller.service.has_unsaved_editable_changes() if controller is not None else False
         self.title_bar.set_project_dirty(dirty or unsaved)
         if self._autosave_active_revision is None:
-            self.title_bar.save_indicator.setText("Unsaved changes" if dirty or unsaved else "Saved")
+            from project_status import project_status_text
+            self.title_bar.save_indicator.setText(project_status_text(self.settings_store.snapshot(), unsaved=dirty or unsaved))
 
     def _on_project_state_transition(
         self,
@@ -2905,6 +2907,14 @@ class Nexus(QtWidgets.QMainWindow):
 
         QtCore.QTimer.singleShot(0, apply_transition)
 
+    def _update_project_menu_availability(self, ready=None):
+        if ready is None:
+            ready = self.project_state.is_project_ready
+        enabled = bool(ready and not self.project_lifecycle.busy)
+        self.title_bar.new_project_action.setEnabled(enabled)
+        self.title_bar.save_project_action.setEnabled(enabled)
+        self.title_bar.curtain_menu.menuAction().setEnabled(enabled)
+
     def _apply_application_state(
         self,
         state: ApplicationState,
@@ -2913,6 +2923,7 @@ class Nexus(QtWidgets.QMainWindow):
             state is ApplicationState.PROJECT_READY
             and self.project_state.is_project_ready
         )
+        self._update_project_menu_availability(ready)
         self._sync_context_footer()
         if not ready and self._command_immersive:
             self._set_command_immersive(False)
@@ -3106,7 +3117,10 @@ class Nexus(QtWidgets.QMainWindow):
             pass
 
     def set_save_feedback(self, state: str) -> None:
+        if state == "Saved":
+            state = "Saved on this computer"
         self.title_bar.save_indicator.setText(state)
+        QtCore.QTimer.singleShot(1800, self, lambda: self._update_project_save_indicator(self.project_dirty.is_dirty))
         self.toast(state, ms=60000 if state == "Saving…" else 1600)
         animation = getattr(self, "_save_feedback_animation", None)
         if animation is not None:
@@ -3679,6 +3693,8 @@ class Nexus(QtWidgets.QMainWindow):
         QtCore.QTimer.singleShot(0, self._position_help_icon)
 
     def _autosave_project_on_tab_switch(self) -> str:
+        if self.project_save_service.is_test_recipient():
+            return ""
         workspace = getattr(getattr(self, "message_tab", None), "messages_workspace", None)
         if workspace is not None and not workspace.save():
             return "Project not saved: recover the retained message draft first."

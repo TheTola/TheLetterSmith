@@ -154,6 +154,17 @@ class CommandSettingsUiTests(unittest.TestCase):
     tearDown = saved_fixtures.SavedProjectUiTests.tearDown
     wait = saved_fixtures.SavedProjectUiTests.wait
 
+    def assert_fresh_pages(self, pages):
+        # Fresh pages may contain generated starter instructions. Authored
+        # directions, overrides and media from the previous letter must not leak.
+        for page in pages:
+            self.assertIsNone(page["artwork"]["asset"])
+            prompt = page["prompt"]
+            self.assertFalse(prompt.get("directions"))
+            self.assertFalse(prompt.get("overrides"))
+            self.assertFalse(prompt.get("options"))
+            self.assertEqual(prompt["text"], prompt.get("resolved_components", {}).get("generated_text", ""))
+
     def edits(self):
         for page_id, text in ((self.ids[1], " Final A"), (self.ids[3], " Final B")):
             self.assertTrue(self.window.open_message_page(page_id))
@@ -249,11 +260,11 @@ class CommandSettingsUiTests(unittest.TestCase):
         self.assertTrue(saved.project.to_dict()["sound"]["playlist"])
         self.assertTrue(all((saved.asset_root / page["artwork"]["asset"]).is_file() for page in saved.project.pages))
         fresh = self.session.project.to_dict()
-        self.assertTrue(all(not page["artwork"]["asset"] and not page["prompt"]["text"] for page in fresh["pages"]))
+        self.assert_fresh_pages(fresh["pages"])
         self.assertFalse(fresh["sound"].get("playlist"))
         self.assertFalse(fresh["publication"])
         self.assertFalse(fresh["metadata"].get("recipient_name"))
-        self.assertFalse(fresh["prompt_settings"])
+        self.assertLessEqual(set(fresh["prompt_settings"]), {"resolved_components"})
         for kind, entries in histories.items():
             self.assertEqual(recent_type_images(self.root, kind), ())
             self.assertTrue(all(Path(value).is_file() for value, _ in entries))
@@ -266,7 +277,7 @@ class CommandSettingsUiTests(unittest.TestCase):
         restarted = get_project_session(self.root)
         self.assertEqual(restarted.project.project_id, fresh_id)
         self.assertFalse(restarted.project.to_dict()["metadata"].get("recipient_name"))
-        self.assertTrue(all(not p["artwork"]["asset"] and not p["prompt"]["text"] for p in restarted.project.pages))
+        self.assert_fresh_pages(restarted.project.pages)
         self.assertEqual(ProjectRepository(self.service.editable_root / original / ".lettersmith-project").load().revision, saved.revision)
 
     def test_last_project_loads_exact_saved_project_from_fresh_workspace(self):
@@ -387,7 +398,7 @@ class CommandSettingsUiTests(unittest.TestCase):
         self.assertIn("Final B", saved.project.get_message(self.ids[3])["html"])
         self.assertEqual(saved.project.get_prompt(self.ids[3])["text"], exact)
         self.assertEqual([p["type"] for p in self.session.project.pages], ["letter", "letter", "illustration"])
-        self.assertTrue(all(p["artwork"]["asset"] is None and not p["prompt"]["text"] for p in self.session.project.pages))
+        self.assert_fresh_pages(self.session.project.pages)
         self.assertFalse(self.session.project.to_dict()["sound"].get("playlist"))
         self.assertIsNone(self.window._last_pixmap)
         self.assertEqual(self.window.title_bar._project_title, "")

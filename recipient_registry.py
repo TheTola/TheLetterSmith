@@ -144,6 +144,9 @@ class RecipientRegistry:
             raw_name,
             custom_capitalization=custom_capitalization,
         )
+        if name.display_name == "TEST":
+            now = _timestamp()
+            return RecipientRecord(_valid_uuid(recipient_id) or str(uuid.uuid4()), "TEST", "test", "TEST", now, now)
         with self._lock:
             records = self._read_unlocked()
             by_key = next(

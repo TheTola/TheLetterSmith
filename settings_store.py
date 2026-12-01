@@ -335,6 +335,8 @@ class SettingsStore:
     Atomic, merge-based access to the project settings file.
     """
 
+    _transient_settings: dict[Path, dict[str, Any]] = {}
+
     _locks_guard = threading.Lock()
 
     _locks: dict[
@@ -432,6 +434,9 @@ class SettingsStore:
         )
 
         with lock:
+            if self.path in self._transient_settings:
+                self._settings = dict(self._transient_settings[self.path])
+                return dict(self._settings)
             signature = self._stat_signature_unlocked()
             if (
                 self._file_signature is not None
@@ -491,7 +496,9 @@ class SettingsStore:
 
         with lock:
             signature = self._stat_signature_unlocked()
-            if (
+            if self.path in self._transient_settings:
+                current = dict(self._transient_settings[self.path])
+            elif (
                 self._file_signature is not None
                 and signature == self._file_signature
             ):
@@ -607,6 +614,8 @@ class SettingsStore:
         dict[str, Any],
         bool,
     ]:
+        if self.path in self._transient_settings:
+            return dict(self._transient_settings[self.path]), False
         if not self.path.exists():
             return {}, False
 
@@ -668,6 +677,10 @@ class SettingsStore:
             Any,
         ],
     ) -> None:
+        if settings.get("recipient_name") == "TEST":
+            self._transient_settings[self.path] = dict(settings)
+            self._file_signature = None
+            return
         payload = (
             json.dumps(
                 dict(settings),
@@ -681,6 +694,7 @@ class SettingsStore:
             self.path,
             payload,
         )
+        self._transient_settings.pop(self.path, None)
         set_path_hidden(self.path)
         self._file_signature = self._stat_signature_unlocked()
 

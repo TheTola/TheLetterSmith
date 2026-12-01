@@ -1,0 +1,35 @@
+name: Letter Smith reliability checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QTWEBENGINE_DISABLE_SANDBOX: "1"
+      QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu --disable-gpu-compositing
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Validate saving, identity entry, publication and recipient viewer
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$pwd;$pwd/test"
+          $env:LETTER_SMITH_PROFILE_ROOT = Join-Path $env:RUNNER_TEMP 'lettersmith-reliability'
+          python -m unittest test_test_recipient test_message_identity_entry test_identity_field_locking test_project_status test_saved_projects test_command_settings test_github_publishing test_page_viewer test_viewer_start -q
+          exit $LASTEXITCODE

@@ -108,6 +108,9 @@ class ProjectLifecycle(QtCore.QObject):
             action = getattr(title_bar, name, None)
             if action is not None:
                 action.setEnabled(not busy)
+        refresh = getattr(self.window, "_update_project_menu_availability", None)
+        if callable(refresh):
+            refresh()
         commands = getattr(getattr(self.window, "command_tab", None), "go_btn", None)
         if commands is not None:
             commands.setEnabled(not busy)

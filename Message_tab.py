@@ -124,6 +124,14 @@ def _downloads_directory() -> str:
     return str(downloads if downloads.is_dir() else Path.home())
 
 
+class IdentityFeedbackLabel(QtWidgets.QLabel):
+    text_changed = QtCore.Signal(str)
+
+    def setText(self, text):
+        super().setText(text)
+        self.text_changed.emit(text)
+
+
 class IdentityLineEdit(QtWidgets.QLineEdit):
     """Line edit that requires a double-click before editing a committed value."""
 
@@ -968,9 +976,6 @@ class MessageTab(QtWidgets.QWidget):
         self.title_input.textChanged.connect(lambda: self._title_warning_timer.start())
         self.name_input.textChanged.connect(lambda: self._title_warning_timer.start())
 
-        self.title_input.editingFinished.connect(self._save_settings)
-        self.name_input.editingFinished.connect(self._save_settings)
-        self.url_input.editingFinished.connect(self._save_settings)
         shell.addWidget(self.title_recipient_container)
 
         shell.addWidget(self._build_message_overlay_controls())
@@ -1033,11 +1038,17 @@ class MessageTab(QtWidgets.QWidget):
         actions.addWidget(self.revisions_btn, 0, 3)
         shell.addLayout(actions)
 
-        self.status = QtWidgets.QLabel()
+        from url_reachability import UrlReachabilityChecker
+        self._url_checker = UrlReachabilityChecker(self)
+        self._url_checker.finished.connect(self._identity_url_checked)
+        self._pending_identity_commit = None
+        self._accepted_identity_url = None
+        self.status = IdentityFeedbackLabel()
+        self.status.setWordWrap(True)
         self.status.setFont(QFont("Segoe UI", 9))
         self.status.setAlignment(Qt.AlignCenter)
         self.status.setStyleSheet("color:#aeb8c6; min-height:16px;")
-        shell.addWidget(self.status)
+        layout.addWidget(self.status)
 
         self.message_summary = QtWidgets.QLabel("0 words  •  0 characters  •  0 min read")
         self.message_summary.setAlignment(Qt.AlignCenter)
@@ -1115,6 +1126,8 @@ class MessageTab(QtWidgets.QWidget):
             field.setReadOnly(source.isReadOnly())
             field.setToolTip(source.toolTip())
             source._identity_mirrors = getattr(source, "_identity_mirrors", []) + [field]
+            field.destroyed.connect(lambda _=None, source=source, field=field: setattr(
+                source, "_identity_mirrors", [view for view in source._identity_mirrors if view is not field]))
             source.textChanged.connect(field.setText)
             field.textChanged.connect(source.setText)
             field.double_clicked.connect(
@@ -1122,10 +1135,15 @@ class MessageTab(QtWidgets.QWidget):
                     self._unlock_identity_field(source, key, focus=field))
             field.returnPressed.connect(
                 lambda source=source, key=key: self._commit_identity_field(source, key))
-            field.editingFinished.connect(self._save_settings)
             self._style_identity_field(source)
             fields.append(field)
         self._layout_identity_fields(panel, fields)
+        feedback = QtWidgets.QLabel(self.status.text(), panel)
+        feedback.setObjectName("IdentityFeedback")
+        feedback.setWordWrap(True)
+        feedback.setProperty("themeRole", "mutedText")
+        self.status.text_changed.connect(feedback.setText)
+        panel.layout().addWidget(feedback, 2, 0, 1, 4)
         self._warn_duplicate_title()
         return panel
 
@@ -1780,20 +1798,40 @@ class MessageTab(QtWidgets.QWidget):
         field: IdentityLineEdit,
         field_name: str,
     ) -> None:
-        value = field.text().strip()
-        if not value:
+        raw_url = self.url_input.text().strip()
+        url = _normalize_published_page_url(raw_url)
+        if raw_url and not url:
+            self.status.setText("Enter a valid HTTP or HTTPS URL, then press Enter.")
             return
-        if field_name == "published_url" and not _normalize_published_page_url(value):
-            self.status.setText(
-                "Published Page URL must be a valid HTTP or HTTPS address."
-            )
+        previous = _normalize_published_page_url(self.settings.get(PUBLISHED_PAGE_URL_KEY, ""))
+        if url and url != previous and url != self._accepted_identity_url:
+            self._pending_identity_commit = (url, field_name, self._identity_draft(), self.project_state.identity.project_id)
+            self.status.setText("Checking that the URL opens…")
+            self._url_checker.check(url)
             return
         if not self._save_settings():
             return
-        field.setReadOnly(True)
-        self.settings[IDENTITY_LOCK_KEYS[field_name]] = True
-        if self._persist_settings(announce=False):
-            self._style_identity_field(field)
+        for key, control in (("title", self.title_input), ("recipient", self.name_input), ("published_url", self.url_input)):
+            locked = bool(control.text().strip())
+            control.setReadOnly(locked)
+            self.settings[IDENTITY_LOCK_KEYS[key]] = locked
+            self._style_identity_field(control)
+        self._persist_settings(announce=False)
+
+    def _identity_draft(self):
+        return (self.title_input.text(), self.name_input.text(), self.url_input.text())
+
+    def _identity_url_checked(self, url, accepted):
+        pending = self._pending_identity_commit
+        self._pending_identity_commit = None
+        if pending is None or pending[0] != url or pending[2] != self._identity_draft() or pending[3] != self.project_state.identity.project_id:
+            return
+        if not accepted:
+            self.status.setText("That URL could not be opened. Check the address and press Enter to retry.")
+            return
+        self._accepted_identity_url = url
+        control = {"title": self.title_input, "recipient": self.name_input, "published_url": self.url_input}[pending[1]]
+        self._commit_identity_field(control, pending[1])
 
     def reset_identity_locks(self) -> None:
         """Clear identity fields and leave all three controls editable."""
@@ -1878,6 +1916,12 @@ class MessageTab(QtWidgets.QWidget):
         return True
 
     def _save_settings(self) -> bool:
+        raw_url = self.url_input.text().strip()
+        candidate = _normalize_published_page_url(raw_url)
+        previous = _normalize_published_page_url(self.settings.get(PUBLISHED_PAGE_URL_KEY, ""))
+        if (raw_url and not candidate) or (candidate != previous and candidate and candidate != getattr(self, "_accepted_identity_url", None)):
+            self.status.setText("Check the URL and press Enter to confirm it before saving.")
+            return False
         recipient = self.name_input.text().strip()
         title = self.title_input.text().strip()
         current_recipient = (
@@ -1989,6 +2033,9 @@ class MessageTab(QtWidgets.QWidget):
                 self.status.setText("Published Page URL must be a valid HTTP or HTTPS address.")
             return False
 
+        self._url_checker.cancel()
+        self._pending_identity_commit = None
+        self._accepted_identity_url = normalized_url
         previous_url = normalize_published_page_url(
             self.settings.get(PUBLISHED_PAGE_URL_KEY, "")
         )
@@ -1996,13 +2043,18 @@ class MessageTab(QtWidgets.QWidget):
             self.settings.update(clear_publication_state())
         self.settings[PUBLISHED_PAGE_URL_KEY] = normalized_url
         if hasattr(self, "url_input"):
-            self.url_input.setText(normalized_url)
+            self._restore_identity_text(self.url_input, normalized_url)
+            self.url_input.setReadOnly(bool(normalized_url))
+            self.settings[IDENTITY_LOCK_KEYS["published_url"]] = bool(normalized_url)
+            self._style_identity_field(self.url_input)
         if persist:
             if not self._persist_settings(announce=announce):
                 return False
         else:
             self.settings = self.settings_store.snapshot()
             self.settings[PUBLISHED_PAGE_URL_KEY] = normalized_url
+            self.settings[IDENTITY_LOCK_KEYS["published_url"]] = bool(normalized_url)
+            self.settings_store.update_fields({IDENTITY_LOCK_KEYS["published_url"]: bool(normalized_url)})
         self.published_page_url_changed.emit(normalized_url)
         return True
 
@@ -2645,6 +2697,8 @@ class MessageTab(QtWidgets.QWidget):
         self.status.setText("No message selected.")
 
     def shutdown(self, timeout_ms: int = 5000) -> bool:
+        self._url_checker.cancel()
+        self._pending_identity_commit = None
         if getattr(self, "messages_workspace", None) is not None:
             return self.messages_workspace.shutdown() and self._stop_message_import(timeout_ms)
         self._overlay_render_timer.stop()

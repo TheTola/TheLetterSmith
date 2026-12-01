@@ -172,6 +172,9 @@ class IdentityFieldLockingTests(unittest.TestCase):
         message._save_settings = lambda: True
         message._persist_settings = lambda *, announce: True
         field = IdentityLineEdit("Recipient")
+        message.name_input = field
+        message.title_input = IdentityLineEdit("A Letter")
+        message.url_input = IdentityLineEdit()
 
         message._commit_identity_field(field, "recipient")
 
@@ -239,19 +242,22 @@ class IdentityFieldLockingTests(unittest.TestCase):
         body.resize(1400, 728)
         harness = types.SimpleNamespace(
             _forge_fullscreen_active=False,
+            _update_preview_tools_geometry=mock.Mock(),
+            _position_help_icon=mock.Mock(),
             height=lambda: 820,
             width=lambda: 1400,
             body=body,
             tabbar=types.SimpleNamespace(currentIndex=lambda: 2),
             message_tab=types.SimpleNamespace(
                 minimumSizeHint=lambda: QtCore.QSize(534, 340),
+                set_compact_layout=mock.Mock(),
                 messages_workspace=object(),
             ),
             help_icon=types.SimpleNamespace(
                 height=lambda: 125,
                 isVisible=lambda: True,
             ),
-            body_layout=types.SimpleNamespace(spacing=lambda: 10),
+            body_layout=types.SimpleNamespace(spacing=lambda: 10, activate=mock.Mock()),
             preview_frame=preview_frame,
         )
 
@@ -286,6 +292,9 @@ class IdentityFieldLockingTests(unittest.TestCase):
                 "published_source_fingerprint": "old-source",
             },
             url_input=IdentityLineEdit(),
+            _url_checker=mock.Mock(),
+            _restore_identity_text=lambda field, value: field.setText(value),
+            _style_identity_field=MessageTab._style_identity_field,
             status=QtWidgets.QLabel(),
             _persist_settings=lambda *, announce: True,
             published_page_url_changed=types.SimpleNamespace(emit=mock.Mock()),
@@ -323,7 +332,9 @@ class IdentityFieldLockingTests(unittest.TestCase):
             message.name_input.setText("Recipient")
             message.url_input.setText("https://example.com/manual")
 
-            message.url_input.returnPressed.emit()
+            with mock.patch.object(message._url_checker, "check"):
+                message.url_input.returnPressed.emit()
+                message._url_checker.finished.emit("https://example.com/manual", True)
 
             saved = SettingsStore(root).snapshot()
             self.assertTrue(message.url_input.isReadOnly())
@@ -518,6 +529,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
 
     def test_protected_message_render_does_not_resolve_or_copy_autosave(self) -> None:
         service = mock.Mock()
+        service.is_test_recipient.return_value = False
         service.can_save.return_value = False
         harness = types.SimpleNamespace(
             project_state=types.SimpleNamespace(is_project_ready=True),
@@ -532,6 +544,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
 
     def test_protected_message_exit_skips_project_message_comparison(self) -> None:
         service = mock.Mock()
+        service.is_test_recipient.return_value = False
         service.can_save.return_value = False
         harness = types.SimpleNamespace(
             project_state=types.SimpleNamespace(is_project_ready=True),
@@ -545,6 +558,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
 
     def test_tab_switch_autosave_uses_the_central_project_snapshot(self) -> None:
         service = mock.Mock()
+        service.is_test_recipient.return_value = False
         service.save_eligibility.return_value = types.SimpleNamespace(
             can_save=True,
             blocked_reason="",
@@ -567,6 +581,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
         dirty = ProjectDirtyController()
         dirty.mark_changed("message")
         service = mock.Mock()
+        service.is_test_recipient.return_value = False
         flush_prompt_writer_state = mock.Mock(return_value=True)
         harness = types.SimpleNamespace(
             project_dirty=dirty,
@@ -585,6 +600,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
 
     def test_tab_switch_does_not_snapshot_stale_prompt_writer_state(self) -> None:
         service = mock.Mock()
+        service.is_test_recipient.return_value = False
         harness = types.SimpleNamespace(
             project_save_service=service,
             flush_prompt_writer_state=mock.Mock(return_value=False),
@@ -598,6 +614,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
 
     def test_tab_switch_queues_snapshot_off_the_gui_thread(self) -> None:
         service = mock.Mock()
+        service.is_test_recipient.return_value = False
         service.save_eligibility.return_value = types.SimpleNamespace(
             can_save=True,
             blocked_reason="",
@@ -738,6 +755,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
         dirty.mark_changed("newer")
         latest_revision = dirty.revision
         service = mock.Mock()
+        service.is_test_recipient.return_value = False
         first_task = types.SimpleNamespace(error="", destination="first")
         latest_task = types.SimpleNamespace(error="", destination="latest")
         harness = types.SimpleNamespace(

@@ -28,6 +28,7 @@ TEMPLATE_HTML = r"""
 </head>
 
 <body>
+  <div id="loading-status" role="status">Preparing your letter…</div>
   <main id="letter-preview">
   <div id="curtain-overlay" aria-hidden="false" role="button" tabindex="0" aria-labelledby="begin-button">
     <img id="curtain-left"  src="gallery/controls/cleft.png"  alt="" aria-hidden="true" decoding="async" fetchpriority="high">
@@ -248,6 +249,7 @@ button{margin:0;border:0;background:none;color:inherit}
 }
 body.stage-ready #slideshow{opacity:1;visibility:visible;pointer-events:auto}
 
+#loading-status{position:fixed;inset:45% 12px auto;z-index:10002;text-align:center;color:#f2fbff;font:18px system-ui;padding:16px;background:#101723;border-radius:12px;pointer-events:none}
 #curtain-overlay{position:absolute;inset:0;z-index:9999;overflow:hidden;pointer-events:all;opacity:0;background:var(--stage-backdrop);will-change:opacity;cursor:default;user-select:none;-webkit-user-select:none;caret-color:transparent;touch-action:manipulation}
 #curtain-overlay[tabindex]{z-index:10003}
 #curtain-overlay.is-visible{animation:curtainIntroFadeIn var(--motion-major) forwards}
@@ -359,6 +361,15 @@ body.stage-ready #volume-control{opacity:1;visibility:visible;pointer-events:aut
 @media (max-width: 640px){:root{--nav-offset:4px;--nav-size:34px;--nav-pad:4px;--icon-size:34px;--close-size:38px;--corner-offset:12px;--control-rail:50px;--bottom-control-rail:60px;--page-side-rail:50px}#prev,#next{top:50%}#volume-control{left:var(--corner-offset);right:auto;bottom:calc(5px + env(safe-area-inset-bottom));padding:4px;transform:none}body.stage-ready #volume-control{transform:none}#viewer-actions{top:10px;left:10px}#viewer-actions-left{gap:5px}#viewer-actions .viewer-action,#fullscreen-button{height:32px;padding:0 8px;font-size:10px}#fullscreen-button{top:10px;right:10px}#open-text{left:auto;right:var(--corner-offset);bottom:calc(5px + env(safe-area-inset-bottom));transform:none}.text-wall{width:calc(100% - (2 * var(--wall-gap)));max-height:calc(100% - var(--control-rail) - var(--bottom-control-rail))}#volume-control.slider-open #volume-slider{width:min(28vw,64px)}}
 @media (max-width: 220px){:root{--page-side-rail:58px}#viewer-actions .viewer-action,#fullscreen-button{width:34px;padding:0;font-size:0}#restart-button::before{content:"Γå╗";font-size:18px}#mute-button::before{content:"≡ƒöç";font-size:15px}#mute-button[aria-pressed="true"]::before{content:"≡ƒöè"}#fullscreen-button::before{content:"Γ¢╢";font-size:17px}}
 @media (max-height: 420px){:root{--nav-offset:4px;--nav-size:34px;--nav-pad:4px;--icon-size:32px;--close-size:34px;--corner-offset:8px;--control-rail:48px;--bottom-control-rail:52px;--page-side-rail:50px;--wall-gap:10px;--wall-frame-pad:8px;--wall-block-pad:14px;--wall-inline-pad:12px}#viewer-actions{top:8px;left:8px}#viewer-actions-left{gap:5px}#viewer-actions .viewer-action,#fullscreen-button{height:30px;padding:0 8px;font-size:10px}#fullscreen-button{top:8px;right:8px}#volume-control{bottom:6px;padding:3px}#open-text{bottom:6px}.text-wall-content{font-size:15px;line-height:1.45}}
+@media (max-width: 640px), (max-height: 420px), (pointer: coarse){
+  :root{--nav-size:44px;--icon-size:44px;--close-size:44px;--bottom-control-rail:70px;--control-rail:60px}
+  #viewer-actions .viewer-action,#fullscreen-button{min-width:44px;height:44px;font-size:12px}
+  #viewer-actions{top:calc(8px + env(safe-area-inset-top));left:calc(8px + env(safe-area-inset-left))}
+  #fullscreen-button{top:calc(8px + env(safe-area-inset-top));right:calc(8px + env(safe-area-inset-right))}
+  #page-selector{min-height:44px}
+  .text-wall-content{font-size:18px;line-height:1.65}
+  button,select{touch-action:manipulation}
+}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{scroll-behavior:auto !important}#slideshow,#volume-control,#open-text,#close-text,.text-wall,#volume-slider{transition:none}#begin-button{animation:none}#curtain-overlay.is-visible,#curtain-overlay.is-visible #curtain-left,#curtain-overlay.is-visible #curtain-right,#title-banner.is-showing,#title-banner.is-hiding{animation-duration:0.01ms !important;animation-iteration-count:1 !important}}
 
 #letter-preview.phone-viewer{
@@ -2548,11 +2559,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
   if (forgePreview?.opened && playbackAllowed()){
+    document.getElementById("loading-status")?.setAttribute("hidden", "");
     introStarted = true;
     warmDeferredAssets();
     openCurtain({page:idx}, true);
   } else {
-    waitForCriticalAssets().finally(startCurtainIntro);
+    waitForCriticalAssets().finally(() => {
+      document.getElementById("loading-status")?.setAttribute("hidden", "");
+      startCurtainIntro();
+    });
   }
 });
 """

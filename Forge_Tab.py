@@ -1352,6 +1352,7 @@ class ForgeTab(QtWidgets.QWidget):
     project_files_release_requested = QtCore.Signal()
     restore_activity_changed = QtCore.Signal(bool, str)
     publication_activity_changed = QtCore.Signal(bool, str, str)
+    _publish_progress = QtCore.Signal(str)
     preview_visibility_changed = QtCore.Signal(bool)
     published_url_changed = QtCore.Signal(str)
     repository_changed = QtCore.Signal(str)
@@ -1373,6 +1374,7 @@ class ForgeTab(QtWidgets.QWidget):
         project_save_service=None,
     ) -> None:
         super().__init__()
+        self._publish_progress.connect(self._update_publication_activity, QtCore.Qt.QueuedConnection)
         self.project_save_service = project_save_service
         self.project_root = Path(project_root).resolve()
         self.settings = SettingsStore(self.project_root)
@@ -5308,6 +5310,7 @@ class ForgeTab(QtWidgets.QWidget):
                     or not _forge_context_is_current(self.project_root, project_context)
                 ),
                 persist_publication=False,
+                progress=self._publish_progress.emit,
             )
             if project_context is not None and project_context[0] is not None:
                 if prepared_output is None:
@@ -5713,7 +5716,7 @@ class ForgeTab(QtWidgets.QWidget):
             )
             action_text = "Open GitHub Account"
         else:
-            action_text = ""
+            action_text = "Retry publishing"
             detail = (
                 "The generated local letter was preserved. You can retry publishing."
             )
@@ -5731,8 +5734,10 @@ class ForgeTab(QtWidgets.QWidget):
                 self.sign_in_github()
             elif error_code == "permission":
                 self._repair_github_publishing_access()
-            else:
+            elif error_code == "app_not_configured":
                 self.show_github_account()
+            else:
+                QtCore.QTimer.singleShot(0, self.publish_letter)
 
     def _repair_github_publishing_access(self) -> None:
         if self._busy:

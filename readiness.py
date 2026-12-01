@@ -187,6 +187,8 @@ def evaluate_project_save_eligibility(
             "Stock and Example Letters are temporary demonstrations and "
             "cannot replace their bundled originals."
         )
+    if settings.get("recipient_name") == "TEST":
+        persistent_block_reason = "TEST letters are temporary and are never saved."
     completed_tabs: list[str] = []
     if all(
         (pages / name).is_file()

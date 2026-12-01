@@ -1,4 +1,4 @@
-﻿# Python caches
+ï»¿# Python caches
 __pycache__/
 *.pyc
 *.pyo
@@ -57,3 +57,6 @@ release/macos/
 release/macos-download/
 # Oversized generated conversion file
 converted64/convert64.py
+
+# Local reversible interface snapshots
+/interface-backup*/

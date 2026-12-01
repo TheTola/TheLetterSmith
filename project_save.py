@@ -89,6 +89,9 @@ class ProjectSaveService:
         self.settings = SettingsStore(self.project_root)
         self._editable_binding = None
 
+    def is_test_recipient(self) -> bool:
+        return self.settings.get("recipient_name") == "TEST"
+
     @property
     def editable_root(self) -> Path:
         from project_paths import application_paths
@@ -156,6 +159,8 @@ class ProjectSaveService:
         return (matches[0], project_id) if len(matches) == 1 else (default, project_id)
 
     def has_unsaved_editable_changes(self) -> bool:
+        if self.is_test_recipient():
+            return True
         from project_session import get_project_session
         session = get_project_session(self.project_root)
         binding = self._binding(session)
@@ -191,6 +196,9 @@ class ProjectSaveService:
         """Worker-safe canonical commit. No editor or library index mutation."""
         from project_model import ProjectModel
         from project_repository import ProjectConflictError, ProjectRepository, _writer_lock
+        if self.is_test_recipient() or capture.project.to_dict()["metadata"].get("recipient_name") == "TEST":
+            from project_repository import StoredProject
+            return StoredProject(capture.project, "", capture.asset_root, {})
         self._validate_editable_directory(capture.directory)
         payload = capture.project.to_dict()
         payload["metadata"]["saved_at"] = datetime.now(timezone.utc).isoformat()
@@ -214,6 +222,8 @@ class ProjectSaveService:
         from project_repository import ProjectRepository
         from project_session import get_project_session
         session = get_project_session(self.project_root)
+        if not stored.revision or self.is_test_recipient():
+            return False
         if capture.copy or session.session_id != capture.session_id or session.project.project_id != capture.project.project_id:
             return False
         repository = ProjectRepository(capture.directory / ".lettersmith-project")
@@ -594,7 +604,7 @@ class ProjectSaveService:
         """Save the canonical authored draft, independently of output readiness."""
         from project_session import get_project_session
         stored = get_project_session(self.project_root).save()
-        if directory is None:
+        if directory is None or not stored.revision:
             return stored
         from project_repository import ProjectRepository
         return ProjectRepository(directory).save(stored.project, asset_root=stored.asset_root,
@@ -915,6 +925,8 @@ class ProjectSaveService:
 
     def finish_deferred_workspace_snapshot(self) -> None:
         """Apply GUI-observed settings updates after a worker snapshot."""
+        if self.is_test_recipient():
+            return
         with self.resolver.autosave_lock():
             self._finish_play_metadata(self.current_context())
 

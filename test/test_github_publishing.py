@@ -1159,12 +1159,14 @@ class GitHubPublishingTests(unittest.TestCase):
             build = self._build(root)
             project_id = str(uuid.uuid4())
             api = _PublishingAPI(project_id)
+            stages = []
             publisher = GitHubPagesPublisher(
                 root,
                 self.session,
                 configuration=self.configuration,
                 api=api,
                 public_fetcher=api.public_fetch,
+                progress=stages.append,
             )
 
             result = publisher.publish(
@@ -1177,6 +1179,7 @@ class GitHubPublishingTests(unittest.TestCase):
             )
 
             self.assertTrue(result.success, result.message)
+            self.assertEqual([stage.split(" · ")[0] for stage in stages], ["1 of 3", "2 of 3", "3 of 3"])
             self.assertEqual(result.public_path, "bad-micah-noooo")
             self.assertEqual(
                 result.url,
