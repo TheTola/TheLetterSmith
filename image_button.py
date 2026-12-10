@@ -834,6 +834,8 @@ class ArtworkButton(QtWidgets.QPushButton):
             -horizontal_text_inset,
             -4,
         )
+        if not self._text_word_wrap and self.fontMetrics().horizontalAdvance(self.text()) > text_rect.width():
+            text_rect = content.adjusted(horizontal_text_inset, 4, -horizontal_text_inset, -4)
         text_flags = QtCore.Qt.AlignCenter
         if self._text_word_wrap:
             text_flags |= QtCore.Qt.TextWordWrap

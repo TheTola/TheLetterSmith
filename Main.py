@@ -32,6 +32,11 @@ if sys.argv[1:2] == ["--lettersmith-language-worker"]:
 
     raise SystemExit(_run_language_worker())
 
+if sys.argv[1:2] == ["--lettersmith-language-prepare"]:
+    from language_ai import run_preparation_worker as _prepare_language_worker
+
+    raise SystemExit(_prepare_language_worker())
+
 if sys.argv[1:2] == ["--lettersmith-message-import-worker"]:
     from message_import import run_worker as _run_message_import_worker
 
@@ -852,6 +857,10 @@ def main(*, open_new_project: bool = False, open_saved_project: str = "") -> Non
     if open_saved_project:
         QtCore.QTimer.singleShot(0, lambda: window.open_last_project(open_saved_project))
     QtCore.QTimer.singleShot(0, window.start_repository_setup)
+    if sys.platform == "win32":
+        from language_ai import get_grammar_service
+
+        QtCore.QTimer.singleShot(0, lambda: get_grammar_service().prepare())
     nexus_startup_timer.finish(
         project_ready=bool(
             getattr(getattr(window, "project_state", None), "is_project_ready", False)

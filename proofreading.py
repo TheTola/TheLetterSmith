@@ -413,7 +413,7 @@ class ProofreadingBinding(QtCore.QObject):
             self._next_ai()
         except Exception:
             LOGGER.exception("Could not start local AI proofreading")
-            self._ai_error = "AI proofreading is unavailable. Open AI proofreading settings."
+            self._ai_error = "Writing assistance is temporarily unavailable."
             self._refresh_button()
 
     def _next_ai(self):
@@ -434,7 +434,7 @@ class ProofreadingBinding(QtCore.QObject):
         except Exception:
             LOGGER.exception("Could not request local AI proofreading")
             self._ai_queue = []
-            self._ai_error = "AI proofreading is unavailable. Open AI proofreading settings."
+            self._ai_error = "Writing assistance is temporarily unavailable."
             self._refresh_button()
 
     def _receive_ai(self, result):
@@ -586,29 +586,11 @@ class ProofreadingBinding(QtCore.QObject):
             target.addAction("Ignore", lambda _checked=False, item=current: self.ignore_issue(item))
             if current.category == "spelling":
                 target.addAction("Add to Dictionary", lambda _checked=False, item=current: self.add_to_dictionary(item))
-        menu.addSeparator()
-        menu.addAction("AI proofreading settings…", self._open_setup)
-
-    def _open_setup(self):
-        self.cancel()
-        try:
-            from language_ai import open_setup
-            open_setup(self.editor.window())
-        except Exception:
-            LOGGER.exception("Could not open AI proofreading settings")
-
     def show_suggestions(self):
         if not self._valid() or self._recording():
             return
         self._complete_end = True
         self._check_dictionary()
-        try:
-            from language_ai import get_grammar_service
-            if not get_grammar_service().ready():
-                self._open_setup()
-                return
-        except Exception:
-            LOGGER.exception("Could not check local AI proofreading readiness")
         self._check_ai(force=True)
         menu = QtWidgets.QMenu(self.button)
         self._populate_menu(menu)

@@ -263,7 +263,15 @@ class SavedProjectsController(QtCore.QObject):
         self.forge._start_operation(activity, work, finished, "The project operation failed; your edits remain open.", quiet=quiet)
         return True
 
-    def save(self, _checked=False, *, copy=False, after=None, finished=None):
+    def save(self, _checked=False, *, copy=False, after=None, finished=None, automatic=False):
+        def feedback(state):
+            hook = getattr(self.forge.window(), "set_save_feedback", None)
+            if callable(hook):
+                if automatic:
+                    hook(state, quiet=True)
+                else:
+                    hook(state)
+
         if self.forge._busy or not self._flush():
             return False
         if self.service.is_test_recipient():
@@ -283,11 +291,16 @@ class SavedProjectsController(QtCore.QObject):
             capture = self.service.capture_editable_save(copy=copy, title=title)
         except Exception as error:
             self._status(f"Save stopped: {error}. Repair the field or cancel; your edits remain open.", error=True)
+            feedback("Save failed")
             return False
         dirty = getattr(self.forge.window(), "project_dirty", None)
         dirty_revision = dirty.revision if dirty is not None else None
-        feedback = getattr(self.forge.window(), "set_save_feedback", lambda _state: None)
         feedback("Saving…")
+
+        def write():
+            if not copy:
+                self.service.save_project()
+            return self.service.commit_editable_save(capture)
 
         def saved(stored):
             if not stored.revision:
@@ -302,10 +315,20 @@ class SavedProjectsController(QtCore.QObject):
             entry = self.forge.catalog._entry(capture.directory)
             self.forge._selected_saved_letter = entry
             self.forge._refresh_catalog_entry(capture.directory)
-            self._status("Copy saved; the current project remains open." if copy else
-                         "Project saved." if current else "Saved the captured version; newer edits remain unsaved.")
+            if not automatic:
+                self._status("Copy saved; the current project remains open." if copy else
+                             "Project saved." if current else "Saved the captured version. Newer edits are still open.")
             self.selected_changed()
-            feedback("Saved" if current else "Unsaved changes")
+            feedback("Saved" if current else "Changes pending")
+            if automatic and not current:
+                if self.session.session_id == capture.session_id and self.session.project.revision != capture.content_revision:
+                    def save_latest():
+                        if not self.save(after=after, finished=finished, automatic=True) and finished is not None:
+                            finished(False)
+                    self.forge._defer_until_idle(save_latest)
+                    return
+                feedback("Save failed")
+                self._status("The latest save could not be verified. Your project remains open.", error=True)
             if after is not None and current:
                 self.forge._defer_until_idle(after)
             if finished is not None:
@@ -315,7 +338,7 @@ class SavedProjectsController(QtCore.QObject):
             feedback("Save failed")
             if finished is not None:
                 finished(current)
-        return self._run("Saving project…", lambda: self.service.commit_editable_save(capture), saved, failed=failed)
+        return self._run("Saving project…", write, saved, failed=failed, quiet=automatic)
 
     def selected_changed(self):
         if self.session.is_restoring:
@@ -485,31 +508,43 @@ class SavedProjectsController(QtCore.QObject):
             return lifecycle.open_saved(entry, **options)
         if not self._flush():
             return False
-        if self.service.has_unsaved_editable_changes():
-            choice = QtWidgets.QMessageBox.question(self.forge.saved_panel, "Open Project",
-                "Save the current editable project before opening the selected saved version?",
-                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
-                QtWidgets.QMessageBox.Cancel)
-            if choice == QtWidgets.QMessageBox.Cancel:
-                return False
-            if choice == QtWidgets.QMessageBox.Save:
-                return self.save(after=lambda: self._read_and_open(entry, **options))
+        if (self.service.project_state.is_project_ready and not self.forge.is_protected_project()
+                and self.service.has_unsaved_editable_changes()):
+            return self.save(after=lambda: self._read_and_open(entry, **options), automatic=True)
         return self._read_and_open(entry, **options)
 
-    def _read_and_open(self, entry, *, finished=None, revision=None, as_template=False):
+    def _read_and_open(self, entry, *, finished=None, revision=None, as_template=False, retry=None):
+        selected = self.forge._selected_saved_letter
+        if (revision is None and isinstance(selected, SavedLetter) and selected.path == entry.path
+                and selected.project_id == entry.project_id == self.session.project.project_id):
+            # Saving the current draft can advance the head of the selected entry.
+            entry = selected
         origin, origin_revision = self.session.session_id, self.session.project.revision
 
         def loaded(candidate):
-            if not self._flush() or (origin, origin_revision) != (self.session.session_id, self.session.project.revision):
+            if not self._flush():
+                if finished is not None:
+                    finished(False)
+                return
+            if (origin, origin_revision) != (self.session.session_id, self.session.project.revision):
+                if retry is not None and origin == self.session.session_id:
+                    self.forge._defer_until_idle(retry)
+                    return
                 self._status("The open project changed while loading. Its edits were kept; open the saved project again.", error=True)
                 if finished is not None:
                     finished(False)
                 return
             self.forge._begin_restore_activity("Opening project…")
+            retry_open = False
             try:
                 if not self.forge._release_project_files_for_restore():
                     return
-                if not self._flush() or (origin, origin_revision) != (self.session.session_id, self.session.project.revision):
+                if not self._flush():
+                    return
+                if (origin, origin_revision) != (self.session.session_id, self.session.project.revision):
+                    if retry is not None and origin == self.session.session_id:
+                        retry_open = True
+                        return
                     raise RuntimeError("New edits arrived during the transition; retry opening")
                 stored = self.service.open_saved_project(entry, loaded=candidate, revision=revision, as_template=as_template)
                 self.forge._last_play_dir = None
@@ -530,7 +565,9 @@ class SavedProjectsController(QtCore.QObject):
                 self._status(f"Open failed: {error}. {retained}", error=True)
             finally:
                 self.forge._finish_restore_activity()
-                if finished is not None:
+                if retry_open:
+                    self.forge._defer_until_idle(retry)
+                elif finished is not None:
                     finished()
 
         return self._run("Reading saved project…", lambda: self.service.read_saved_project(entry, revision=revision), loaded, failed=finished)

@@ -1915,6 +1915,27 @@ class MessageTab(QtWidgets.QWidget):
         field.selectAll()
         return True
 
+    def flush_pending_details(self) -> bool:
+        """Save typed project details before the focus or workspace changes."""
+        if not self.project_state.is_project_ready:
+            return True
+        fields = ((self.title_input, "recipient_title"), (self.name_input, "recipient_name"),
+                  (self.url_input, PUBLISHED_PAGE_URL_KEY))
+        pending = [(widget, widget.text()) for widget, key in fields
+                   if widget.text().strip() != str(self.settings.get(key, "") or "")]
+        workspace = getattr(self, "messages_workspace", None)
+        sync_pending = (workspace is not None and getattr(self, "_salutations_pending", None)
+                        == (workspace.session.session_id, self.name_input.text().strip()))
+        if not pending and not sync_pending:
+            return True
+        previous_settings = self.settings.copy()
+        if self._save_settings():
+            return True
+        self.settings = previous_settings
+        for widget, text in pending:
+            self._restore_identity_text(widget, text)
+        return False
+
     def _save_settings(self) -> bool:
         raw_url = self.url_input.text().strip()
         candidate = _normalize_published_page_url(raw_url)
@@ -1983,7 +2004,10 @@ class MessageTab(QtWidgets.QWidget):
                     f"Recipient and letter title could not be checked: {error}"
                 )
                 return False
+        workspace = getattr(self, "messages_workspace", None)
         if recipient != current_recipient:
+            if workspace is not None and not workspace.save():
+                return False
             try:
                 identity = self.project_state.change_recipient(recipient)
             except Exception as error:
@@ -1995,9 +2019,16 @@ class MessageTab(QtWidgets.QWidget):
             recipient = identity.recipient_display_name
             self.name_input.setText(recipient)
             self.settings.update(identity.as_settings())
-            workspace = getattr(self, "messages_workspace", None)
             if workspace is not None and recipient != current_recipient:
-                workspace.remember_recipient_change(current_recipient, recipient)
+                self._salutations_pending = (workspace.session.session_id, recipient)
+        if workspace is not None and getattr(self, "_salutations_pending", None) == (workspace.session.session_id, recipient):
+            try:
+                if not workspace.sync_recipient(recipient):
+                    return False
+            except (OSError, ValueError, RuntimeError, KeyError) as error:
+                self.status.setText(f"Recipient saved. Could not update salutations: {error}")
+                return False
+            self._salutations_pending = None
 
         self.settings["recipient_title"] = title
         self.settings["recipient_name"] = recipient

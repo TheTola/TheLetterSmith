@@ -433,6 +433,10 @@ class MessagesWorkspaceTests(unittest.TestCase):
         self.session.project.rename_page(self.letter_a, "A Letter to Anavi Grace")
         self.assertEqual(workspace.editor_window.windowTitle(),
                          "LetterSmith Editor · A Letter to Anavi Grace")
+        title_label = workspace.editor_window.title_bar.title_label
+        self.assertEqual(title_label.toolTip() or title_label.text(), workspace.editor_window.windowTitle())
+        self.assertTrue(workspace.editor_window.windowFlags() & QtCore.Qt.FramelessWindowHint)
+        self.assertEqual(workspace.preview_heading.text(), "Preview A Letter to Anavi Grace · Pg. 2")
         self.assertTrue(self.tab.title_recipient_container.isVisible())
         self.assertEqual(self.tab.title_input.y(), self.tab.name_input.y())
         self.assertGreater(self.tab.url_input.y(), self.tab.title_input.y())
@@ -441,6 +445,10 @@ class MessagesWorkspaceTests(unittest.TestCase):
         self.assertTrue(workspace.main_style_panel.isVisible())
         self.assertTrue(workspace.editor_window.isAncestorOf(workspace.editor_host))
         self.assertFalse(workspace.editor_window.isAncestorOf(workspace.preview_panel))
+        self.assertFalse(workspace.editor_window.findChildren(type(self.tab.name_input)))
+        self.session.project.change_page_type(self.letter_b, "illustration")
+        self.assertEqual(workspace.page_caption.text(), "Letter Page")
+        self.assertEqual(workspace.preview_heading.text(), "Preview A Letter to Anavi Grace")
         self.assertTrue(workspace.splitter.isAncestorOf(workspace.preview_panel))
         self.assertTrue(workspace.preview_panel.isVisible())
         self.assertFalse(any(button.text() in ("Import Text", "Clear Text", "Text Layout",
@@ -749,9 +757,6 @@ class MessagesWorkspaceTests(unittest.TestCase):
         ):
             self.assertEqual(field.text(), expected)
             self.assertTrue(field.isReadOnly())
-            for mirror in field._identity_mirrors:
-                self.assertEqual(mirror.text(), expected)
-                self.assertTrue(mirror.isReadOnly())
         self.assertEqual(self.session.project.get_message(self.letter_a), original)
         self.assertEqual(self.workspace.editor.get_edited_html(), original["html"])
 
@@ -781,7 +786,9 @@ class MessagesWorkspaceTests(unittest.TestCase):
                     QtTest.QTest.mouseClick(zoom, QtCore.Qt.LeftButton, pos=rect.center())
                     self.assertEqual(zoom.value(), expected)
                     self.assertEqual(workspace.zoom.value(), expected)
-                    self.assertAlmostEqual(workspace.shared_preview.view.zoomFactor(), expected / 100)
+                    preview = workspace.shared_preview
+                    fit = min(preview.width() / 1600, preview.height() / 760)
+                    self.assertAlmostEqual(preview.view.zoomFactor(), max(.25, fit * expected / 100))
                 self.assertEqual(workspace.style_panel.zoom.value(), workspace.main_style_panel.zoom.value())
 
     def test_identity_views_edit_restore_and_reopen_without_stock_values(self):
@@ -809,13 +816,11 @@ class MessagesWorkspaceTests(unittest.TestCase):
             (self.tab.name_input, "recipient_name", "Updated recipient"),
             (self.tab.url_input, PUBLISHED_PAGE_URL_KEY, "https://example.com/updated"),
         ):
-            mirror = source._identity_mirrors[0]
-            QtTest.QTest.mouseDClick(mirror, QtCore.Qt.LeftButton)
-            self.assertFalse(mirror.isReadOnly())
-            self.assertTrue(mirror.hasFocus())
-            mirror.selectAll()
-            QtTest.QTest.keyClicks(mirror, text)
-            QtTest.QTest.keyClick(mirror, QtCore.Qt.Key_Return)
+            QtTest.QTest.mouseDClick(source, QtCore.Qt.LeftButton)
+            self.assertFalse(source.isReadOnly())
+            source.selectAll()
+            QtTest.QTest.keyClicks(source, text)
+            QtTest.QTest.keyClick(source, QtCore.Qt.Key_Return)
             self.assertEqual(source.text(), text)
             self.assertEqual(self.tab.settings_store.snapshot()[key], text)
             expected[key] = text
@@ -838,46 +843,36 @@ class MessagesWorkspaceTests(unittest.TestCase):
                             (self.tab.name_input, "recipient_name"),
                             (self.tab.url_input, PUBLISHED_PAGE_URL_KEY)):
             self.assertEqual(source.text(), expected[key])
-            self.assertEqual(source._identity_mirrors[0].text(), expected[key])
-            source.setReadOnly(False)
-            source.setText("Changed in Messages")
-            self.assertEqual(source._identity_mirrors[0].text(), "Changed in Messages")
         self.tab.settings_store.update_fields({key: "" for key in expected})
         self.tab.sync_from_disk()
         for field in (self.tab.title_input, self.tab.name_input, self.tab.url_input):
             self.assertEqual(field.text(), "")
-            self.assertEqual(field._identity_mirrors[0].text(), "")
 
-    def test_explicit_name_update_rewrites_all_pages_and_preserves_rich_text(self):
+    def test_recipient_change_updates_inserted_salutations_and_preserves_manual_text(self):
         workspace = self.workspace
         self.tab.project_state.establish_project("Maya Michaels", custom_capitalization=True)
         self.tab.sync_from_disk()
-        self._set_html(self.letter_a, '<p>🙂 <b>Maya</b> <i>Michaels</i> and Maya’s. Mayan.</p>')
+        self._set_html(self.letter_a, '<p>Dear Maya Michaels,</p><p>🙂 <b>Maya</b> <i>Michaels</i> and Maya’s. Mayan.</p>')
         self._set_html(self.letter_b, '<p>Michaels’s note for MAYA. <a href="https://example.com/Maya">Link</a></p>')
-        workspace.open_page(self.letter_a)
-        workspace.open_editor()
+        for page_id in (self.letter_a, self.letter_b):
+            workspace.open_page(page_id)
+            with mock.patch.object(workspace.editor, "_custom_greetings", return_value=["Hey Maya Michaels"]):
+                workspace.editor.act_salutation.trigger()
+            self.assertTrue(workspace.save())
         self.tab.name_input.setText("Mia Michaels")
         self.assertTrue(self.tab._save_settings())
-        self.assertIn("Maya Michaels", self._plain(self.letter_a))
-
-        self.assertIn("Maya Michaels to Mia Michaels", workspace.update_name_button.toolTip())
-        workspace.update_name_button.click()
-        self.assertEqual(self._plain(self.letter_a), "🙂 Mia Michaels and Mia’s. Mayan.")
-
-        def change_surname(dialog):
-            old_name, new_name = dialog.findChildren(QtWidgets.QLineEdit)
-            old_name.setText("Mia Michaels")
-            new_name.setText("Mia Thomas")
-            next(button for button in dialog.findChildren(QtWidgets.QPushButton)
-                 if button.text() == "Update Name").click()
-
-        self._interact_with_dialog(workspace.update_name_button.click, change_surname)
-        self.assertEqual(self._plain(self.letter_a), "🙂 Mia Thomas and Mia’s. Mayan.")
-        self.assertEqual(self._plain(self.letter_b), "Thomas’s note for MIA. Link")
+        self.assertTrue(self._plain(self.letter_a).startswith("Hey Mia Michaels\nDear Maya Michaels,"))
+        self.session.project.change_page_type(self.letter_b, "illustration")
+        self.tab.name_input.setText("Mia Thomas")
+        self.assertTrue(self.tab._save_settings())
+        self.session.project.change_page_type(self.letter_b, "letter")
+        self.assertEqual(self._plain(self.letter_a), "Hey Mia Thomas\nDear Maya Michaels,\n🙂 Maya Michaels and Maya’s. Mayan.")
+        self.assertEqual(self._plain(self.letter_b), "Hey Mia Thomas\nMichaels’s note for MAYA. Link")
+        workspace.open_page(self.letter_a)
         editor = workspace.editor.editor
         document = editor.document()
-        self.assertGreater(document.find("Mia").charFormat().fontWeight(), QtGui.QFont.Weight.Normal)
-        self.assertTrue(document.find("Thomas").charFormat().fontItalic())
+        self.assertGreater(document.find("Maya", document.find("🙂")).charFormat().fontWeight(), QtGui.QFont.Weight.Normal)
+        self.assertTrue(document.find("Michaels", document.find("🙂")).charFormat().fontItalic())
         self.assertIn('href="https://example.com/Maya"', self.session.project.get_message(self.letter_b)["html"])
 
     def test_letter_search_previews_matches_and_rejects_stale_results(self):
@@ -1048,7 +1043,7 @@ class MessagesWorkspaceTests(unittest.TestCase):
     def test_contrast_suggestion_and_device_preview_use_selected_letter(self):
         workspace = self.workspace
         self._background(self.letter_a, "#141414")
-        self._set_html(self.letter_a, '<p style="color:#000000">Contrast test</p>')
+        self._set_html(self.letter_a, '<html><body style="font-family:Arial"><p style="color:#000000">Contrast test</p></body></html>')
         self.session.project.update_page_settings(self.letter_a, {"message_overlay_preset": "clear"})
         workspace.open_page(self.letter_a)
         workspace.render_preview()
@@ -1061,18 +1056,31 @@ class MessagesWorkspaceTests(unittest.TestCase):
         preview = workspace.shared_preview
         self._wait_for(lambda: preview.viewed_page_id == self.letter_a)
         original = self.session.project.get_message(self.letter_a)
-        for index, zoom, phone in ((1, 100, True), (2, 100, False), (1, 25, True)):
+        self.assertIn("Arial", workspace.editor.editor.document().find("Contrast test").charFormat().fontFamilies())
+        self.assertEqual([workspace.preview_device.itemText(i) for i in range(workspace.preview_device.count())],
+                         ["Desktop / Tablet", "Phone"])
+        for index, zoom, phone in ((1, 100, True), (0, 100, False), (1, 25, True)):
             workspace.preview_device.setCurrentIndex(index)
             workspace.zoom.setValue(zoom)
             results = []
 
             def device_matches():
-                preview.view.page().runJavaScript("window.matchMedia('(max-width: 640px)').matches", results.append)
+                preview.view.page().runJavaScript(
+                    "document.querySelector('#letter-preview')?.classList.contains('phone-viewer')", results.append)
                 self.app.processEvents()
                 return any(result is phone for result in results)
 
             self._wait_for(device_matches)
-            self.assertEqual(preview.viewed_page_id, self.letter_a)
+            self._wait_for(lambda: preview.viewed_page_id == self.letter_a and preview._displayed_revision == preview._revision)
+            matches = []
+            def embedded_font_loaded():
+                preview.view.page().runJavaScript(
+                    "(() => { const p = document.querySelector('.text-wall.is-open p');"
+                    "return !!p && getComputedStyle(p).fontFamily.includes('LetterSmithFont') && "
+                    "Array.from(document.fonts).some(face => face.status === 'loaded'); })()", matches.append)
+                self.app.processEvents()
+                return True in matches
+            self._wait_for(embedded_font_loaded)
             self.assertEqual(self.session.project.get_message(self.letter_a), original)
 
     def test_editor_settings_greetings_default_single_and_saved_choices(self):

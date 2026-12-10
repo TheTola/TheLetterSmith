@@ -107,58 +107,18 @@ class SharedMessagesPreviewTests(unittest.TestCase):
         self.wait_for(lambda: self.preview.viewed_page_id == page_id)
         self.wait_for(lambda: self.js("return !!document.querySelector('.text-wall.is-open');"))
 
-    def test_images_preview_turn_plays_the_selected_effect_in_the_real_viewer(self):
-        from PySide6.QtWebEngineCore import QWebEngineScript
+    def test_images_transition_selection_reaches_the_real_viewer(self):
         from Image_tab import ImageTab
-        from message_shared_preview import SharedMessagePreview
-
-        self.tab.hide()
         tab = ImageTab(self.root)
-        tab.resize(1040, 680)
-        tab.show()
-        last_page = self.session.project.pages[-1]["id"]
-        self.session.select_page(last_page)
-        tab.transition_combo.setCurrentIndex(tab.transition_combo.findData("envelope"))
-        tab.transition_combo.activated.emit(tab.transition_combo.currentIndex())
-        before = self.session.project.to_dict()
-        errors = []
-        original_preview = self.preview
-
-        def inspect_dialog():
-            dialog = tab._turn_dialog
-            try:
-                self.preview = dialog.findChild(SharedMessagePreview)
-                observe_turn = QWebEngineScript()
-                observe_turn.setInjectionPoint(QWebEngineScript.DocumentReady)
-                observe_turn.setWorldId(QWebEngineScript.MainWorld)
-                observe_turn.setSourceCode("""
-                    const stage = document.getElementById('letter-preview');
-                    const canvas = document.getElementById('turn');
-                    if (stage && canvas) new MutationObserver(() => {
-                      if (!canvas.hidden && canvas.width > 0) {
-                        window.observedTurn = [stage.dataset.turnEffect, window.LetterSmithViewer.currentPageId()];
-                      }
-                    }).observe(stage, {attributes:true, attributeFilter:['data-turn-effect']});
-                """)
-                self.preview.view.page().scripts().insert(observe_turn)
-                self.wait_for(lambda: self.preview.view.isVisible(), "Turn viewer did not open", timeout=20)
-                self.wait_for(lambda: self.preview.viewed_page_id == last_page, "Turn did not reach the last page")
-                self.assertEqual(self.js("return window.observedTurn || null;"), ["envelope", self.b])
-                self.assertTrue(self.preview.view.page().isAudioMuted())
-            except Exception as error:
-                errors.append(error)
-            finally:
-                self.preview = original_preview
-                dialog.reject()
-
         try:
-            QtCore.QTimer.singleShot(0, tab, inspect_dialog)
-            tab.preview_turn_button.click()
-            if errors:
-                raise errors[0]
-            self.assertEqual(self.session.selected_page_id, last_page)
+            tab.transition_combo.setCurrentIndex(tab.transition_combo.findData("envelope"))
+            tab.transition_combo.activated.emit(tab.transition_combo.currentIndex())
+            self.workspace.open_page(self.b)
+            before = self.session.project.to_dict()
+            self.open_preview(self.b)
+            self.assertEqual(self.js("return document.getElementById('letter-preview').dataset.transition;"), "envelope")
+            self.assertTrue(self.preview.view.page().isAudioMuted())
             self.assertEqual(self.session.project.to_dict(), before)
-            self.assertIsNone(tab._turn_dialog)
         finally:
             tab.close()
             tab.deleteLater()
@@ -176,7 +136,8 @@ class SharedMessagesPreviewTests(unittest.TestCase):
         first_frame = self.js("return document.querySelector('.slide.active img').src;")
         self.wait_for(lambda: self.js("return document.querySelector('.slide.active img').src;") != first_frame)
         self.workspace.zoom.setValue(150)
-        self.assertEqual(self.preview.view.zoomFactor(), 1.5)
+        fit = min(self.preview.width() / 1600, self.preview.height() / 760)
+        self.assertAlmostEqual(self.preview.view.zoomFactor(), 1.5 * fit)
         self.tab.resize(900, 600)
         self.app.processEvents()
         self.assertEqual(self.session.project.get_message(self.b), original)
@@ -212,7 +173,7 @@ class SharedMessagesPreviewTests(unittest.TestCase):
         self.open_preview(self.a)
         self.workspace.open_editor()
         self.app.processEvents()
-        self.wait_for(lambda: self.js("return !!document.querySelector('.ls-editor-message');"))
+        self.wait_for(lambda: self.js("return !!document.querySelector('.ls-message-preview .text-wall.is-open');"))
         self.workspace.preset.setCurrentIndex(self.workspace.preset.findData("black"))
         self.workspace.opacity.setValue(100)
         editor = self.workspace.editor
@@ -222,7 +183,7 @@ class SharedMessagesPreviewTests(unittest.TestCase):
         self.workspace.render_preview()
         self.wait_for(lambda: not self.preview._tasks and self.workspace._preview_contrast is not None)
         self.assertGreater(self.workspace._preview_contrast, 7)
-        content = self.js("return document.querySelector('.ls-editor-message').textContent;")
+        content = self.js("return document.querySelector('.text-wall.is-open .text-wall-content').textContent;")
         source = self.js("return document.querySelector('.slide.active img').src;")
         url = self.preview.view.url()
         QtTest.QTest.mouseDClick(self.preview.view.focusProxy(), QtCore.Qt.LeftButton)
@@ -231,9 +192,9 @@ class SharedMessagesPreviewTests(unittest.TestCase):
         self.assertIsNotNone(overlay)
         self.assertTrue(overlay.isVisible())
         self.assertEqual(self.preview.view.url(), url)
-        self.assertEqual(self.js("return document.querySelector('.ls-editor-message').textContent;"), content)
+        self.assertEqual(self.js("return document.querySelector('.text-wall.is-open .text-wall-content').textContent;"), content)
         self.assertEqual(self.js("return document.querySelector('.slide.active img').src;"), source)
-        self.assertAlmostEqual(self.preview.view.width() / self.preview.view.height(), 2 / 3, places=2)
+        self.assertAlmostEqual(self.preview.view.width() / self.preview.view.height(), 1600 / 760, places=2)
         QtTest.QTest.keyClick(overlay, QtCore.Qt.Key_Escape)
         self.app.processEvents()
         self.assertIsNone(self.workspace.expanded_preview)

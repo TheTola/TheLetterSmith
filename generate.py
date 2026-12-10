@@ -48,6 +48,7 @@ from urllib.parse import unquote, urlsplit
 
 from Template import TEMPLATE_HTML, TEMPLATE_CSS, TEMPLATE_JS, template_for_pages
 from page_layout import load_pages, page_files
+from page_turn import page_turn_colors_css
 from page_transitions import TRANSITION_SOUNDS
 from curtain_cache import CurtainVariantCache, load_curtain_variant_cache
 from curtain_color import (
@@ -62,7 +63,7 @@ from image_animation import (
     build_runtime_image_assets,
     validate_runtime_image_manifest,
 )
-from letter_page import letter_page_style_from_settings
+from letter_page import MESSAGE_RENDER_FONT_FAMILY, letter_page_style_from_settings
 from message_format import message_plain_text
 from message_html import sanitize_message_html
 from performance_trace import performance_timed
@@ -80,6 +81,7 @@ from project_paths import application_paths
 from protected_projects import demo_preview_directory, is_protected_project
 from settings_store import (
     ACTIVE_PLAY_DIR_KEY,
+    CURTAIN_STYLE_NORMAL_DARK,
     DEFAULT_SETTINGS,
     PUBLISHED_SOURCE_FINGERPRINT_KEY,
     SettingsStore,
@@ -1078,7 +1080,7 @@ def build_play_bundle_to(
         if curtain_cache is not None
         else None
     )
-    starting_vol = _starting_volume_from_settings(settings)
+    starting_vol = 0 if settings.get("music_muted") is True else _starting_volume_from_settings(settings)
     project_id = ensure_project_identity(pr)
     from project_session import peek_project_session
     bp = plan_build(
@@ -1166,6 +1168,7 @@ def build_play_bundle_to(
         pr,
         embedded_message_html,
         bp.play_fonts_dir,
+        message_default_family=MESSAGE_RENDER_FONT_FAMILY if has_message else "",
         reuse_fonts_dir=(
             reuse_root / "gallery" / "fonts"
             if reuse_root is not None
@@ -1187,6 +1190,7 @@ def build_play_bundle_to(
         sound_tracks,
         runtime_music_files,
     )
+    sound_manifest.update(volume=starting_vol, muted=False)
     _atomic_write_text(
         bp.play_sounds_dir / BUILD_SOUND_MANIFEST_NAME,
         json.dumps(sound_manifest, indent=2, ensure_ascii=False),
@@ -1198,12 +1202,22 @@ def build_play_bundle_to(
         copy_file=asset_copier.copy,
     )
 
+    pages = load_pages(bp.play_pages_dir)
+    cover_turn_rgb = (
+        curtain_colors[CURTAIN_STYLE_NORMAL_DARK]
+        if pages[0].filename == CURTAIN_ANALYSIS_PAGE_ORDER[0]
+        else None
+    )
+    turn_css = page_turn_colors_css(
+        tuple(bp.play_dir / runtime_images.page_sources[page.key] for page in pages),
+        cover_rgb=cover_turn_rgb,
+    )
     styles_css = (
         TEMPLATE_CSS
         if not font_result.css
         else f"{font_result.css}\n\n{TEMPLATE_CSS}"
     )
-    _atomic_write_text(bp.play_dir / "styles.css", styles_css)
+    _atomic_write_text(bp.play_dir / "styles.css", f"{styles_css}\n{turn_css}\n")
     _atomic_write_text(bp.play_dir / "script.js", TEMPLATE_JS)
     playlist_sources = [
         f"gallery/sounds/{name}" for name in runtime_music_files
@@ -1216,7 +1230,7 @@ def build_play_bundle_to(
     )
     csp_nonce = secrets.token_urlsafe(24)
     html = (
-        template_for_pages(load_pages(pages_src))
+        template_for_pages(pages)
         .replace("{{CSP_NONCE}}", csp_nonce)
         .replace("{{TITLE}}", _html.escape(title, quote=True))
         .replace(
@@ -1225,7 +1239,7 @@ def build_play_bundle_to(
         )
         .replace("{{HAS_MESSAGE_JSON}}", _script_json(has_message))
         .replace("{{INITIAL_VOLUME}}", str(starting_vol))
-        .replace("{{INITIAL_MUTED}}", _script_json(settings.get("music_muted") is True))
+        .replace("{{INITIAL_MUTED}}", "false")
         .replace(
             "{{MESSAGE_OVERLAY_STYLE}}",
             _message_overlay_style_from_settings(settings),

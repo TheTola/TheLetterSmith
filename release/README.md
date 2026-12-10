@@ -5,10 +5,9 @@ prepare it with `py -3.13 tools/build_dictation.py`; verify it with `--check`.
 Speech models are separate optional downloads. See [dictation](../docs/dictation.md).
 
 Offline spelling and grammar builds include the proofreading worker and its pinned
-runtime hash manifest. Grammar model weights and llama.cpp binaries remain a
-separate, verified local model pack; they are not copied into the installer.
-Letter Smith can reuse a verified Holo Desk pack without Holo Desk running, or
-install its own pack through writing settings. See [proofreading](../docs/proofreading.md).
+runtime hash manifest. On Windows, Letter Smith verifies and provisions the model
+and writing engine in the background on startup, reusing compatible local files
+when available. See [proofreading](../docs/proofreading.md).
 
 ## Complete production release
 

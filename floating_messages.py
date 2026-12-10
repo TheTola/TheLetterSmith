@@ -1,23 +1,63 @@
 """A quiet preview tab with an explicitly opened, draft-preserving editor."""
-import json
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from messages_workspace import MessagesWorkspace as _MessagesWorkspace, ReadabilityControls
 from prompt_writer_project import page_label
-from window_chrome import place_window_on_launcher
+from window_chrome import StandardTitleBar, place_window_on_launcher
 
 
 class _EditorWindow(QtWidgets.QDialog):
     def __init__(self, workspace):
-        super().__init__(workspace, QtCore.Qt.Tool | QtCore.Qt.WindowTitleHint | QtCore.Qt.WindowCloseButtonHint)
+        super().__init__(workspace, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint)
         self.workspace = workspace
         self.setModal(False)
         self.resize(1080, 720)
         self.setMinimumSize(720, 480)
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose, False)
-        self.content = QtWidgets.QVBoxLayout(self)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.title_bar = StandardTitleBar(self, "LetterSmith Editor", show_minimize=False)
+        self.title_bar.title_label.setTextFormat(QtCore.Qt.PlainText)
+        service = getattr(workspace.window(), "theme_service", None)
+        if service is not None:
+            self.title_bar.apply_theme_assets(service)
+        layout.addWidget(self.title_bar)
+        self.content = QtWidgets.QVBoxLayout()
         self.content.setContentsMargins(8, 8, 8, 8)
         self.content.setSpacing(4)
+        layout.addLayout(self.content, 1)
+
+    def set_editor_title(self, title):
+        self.setWindowTitle(title)
+        self._fit_title()
+
+    def _fit_title(self):
+        bar = self.title_bar
+        label = bar.title_label
+        layout = bar.layout()
+        margins = layout.contentsMargins()
+        reserved = margins.left() + margins.right() + bar.btn_close.minimumWidth() + 3 * layout.spacing()
+        if layout.indexOf(bar.icon_label) >= 0:
+            reserved += bar.icon_label.minimumWidth() + layout.spacing()
+        width = max(0, self.width() - reserved)
+        title = self.windowTitle()
+        visible = label.fontMetrics().elidedText(title, QtCore.Qt.ElideRight, width)
+        label.setText(visible)
+        label.setToolTip(title if visible != title else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "title_bar"):
+            self._fit_title()
+
+    def nativeEvent(self, event_type, message):
+        title_bar = getattr(self, "title_bar", None)
+        if title_bar is not None:
+            handled, result = title_bar.window_controller.native_event(event_type, message)
+            if handled:
+                return handled, result
+        return super().nativeEvent(event_type, message)
 
     def closeEvent(self, event):
         if not self.workspace.save():
@@ -102,7 +142,6 @@ class MessagesWorkspace(_MessagesWorkspace):
         self.expanded_preview = None
         super().__init__(owner, session)
         self.editor_window = _EditorWindow(self)
-        self.editor_window.content.addWidget(owner.create_identity_panel(self.editor_window))
         owner.title_input.textChanged.connect(self._refresh_editor_title)
         for widget in (self.notice, self.actions):
             self.editor_window.content.addWidget(widget)
@@ -121,10 +160,6 @@ class MessagesWorkspace(_MessagesWorkspace):
         self.open_editor_button.clicked.connect(self.open_editor)
         header = self.layout().itemAt(0).layout()
         header.setSpacing(8)
-        page_caption = QtWidgets.QLabel("Letter page")
-        page_caption.setProperty("themeRole", "mutedText")
-        page_caption.setBuddy(self.selector)
-        header.insertWidget(0, page_caption)
         header.addWidget(self.open_editor_button)
         self.open_editor_button.setMinimumHeight(36)
         self.open_editor_button.setCursor(QtCore.Qt.PointingHandCursor)
@@ -147,7 +182,6 @@ class MessagesWorkspace(_MessagesWorkspace):
         self.preview_note.setAlignment(QtCore.Qt.AlignCenter)
         self.preview_note.setWordWrap(True)
         if self.shared_preview is not None:
-            self.shared_preview.view.loadFinished.connect(self._quiet_preview)
             self.shared_preview.expand_requested.connect(self.expand_preview)
         self.refresh()
 
@@ -168,39 +202,6 @@ class MessagesWorkspace(_MessagesWorkspace):
         self.preview_panel.setMaximumWidth(16777215)
         self.preview_panel.show()
 
-    def _quiet_preview(self, ok):
-        if not ok or not self.page_id or self.shared_preview is None:
-            return
-        # Keep Forge's actual artwork/text geometry, but omit presentation
-        # controls in this editing surface. The exported presentation is intact.
-        script = r'''(() => {
-            if (!window.LetterSmithViewer) return;
-            const id = PAGE_ID;
-            let style = document.getElementById('lettersmith-editor-preview');
-            if (!style) {
-                style = document.createElement('style');
-                style.id = 'lettersmith-editor-preview';
-                document.head.appendChild(style);
-            }
-            style.textContent = `
-                #curtain-overlay,#title-banner,#begin-button,#viewer-actions,
-                #fullscreen-button,#prev,#next,#page-navigation,#volume-control,
-                #open-text,.hud-button-close,.close-text {display:none!important}
-                .text-wall.ls-editor-message {opacity:1!important;visibility:visible!important;
-                    pointer-events:auto!important;transition:none!important}
-                .text-wall.ls-editor-message:not(.canvas-message) {transform:translateX(-50%) scale(1)!important}
-            `;
-            const wall = Array.from(document.querySelectorAll('.text-wall')).find(x =>
-                x.dataset.pageId === id && x.dataset.hasMessage === 'true');
-            if (wall) {
-                wall.classList.add('ls-editor-message');
-                const expose = () => { if (wall.getAttribute('aria-hidden') !== 'false') wall.setAttribute('aria-hidden','false'); };
-                expose();
-                new MutationObserver(expose).observe(wall,{attributes:true,attributeFilter:['aria-hidden']});
-            }
-        })()'''.replace('PAGE_ID', json.dumps(self.page_id))
-        self.shared_preview.view.page().runJavaScript(script)
-
     def _label(self, index, page):
         return page_label(self.session.project, page['id'])
 
@@ -208,7 +209,7 @@ class MessagesWorkspace(_MessagesWorkspace):
         result = super().refresh(requested)
         if self.editor_window is not None:
             self.open_editor_button.setEnabled(self.page_id is not None)
-            self.editor_window.setWindowTitle(self._editor_title())
+            self._refresh_editor_title()
             if self.page_id is None:
                 self._return_preview()
                 self.editor_window.hide()
@@ -226,12 +227,12 @@ class MessagesWorkspace(_MessagesWorkspace):
         return "LetterSmith Editor · " + name
 
     def _refresh_editor_title(self, *_):
-        self.editor_window.setWindowTitle(self._editor_title())
+        self.editor_window.set_editor_title(self._editor_title())
 
     def open_editor(self):
         if not self.open_page(None) or self.editor is None:
             return False
-        self.editor_window.setWindowTitle(self._editor_title())
+        self._refresh_editor_title()
         place_window_on_launcher(self.editor_window, self.open_editor_button)
         self.editor_window.show()
         self.editor_window.raise_()

@@ -127,13 +127,9 @@ def render_has_music(render: RenderInput) -> bool:
 def _message_sources(render, page):
     """Return sanitized HTML and its active, portable resource map."""
     import generate as legacy
-    from message_html import sanitize_message_html, STYLE_ATTR_RE
+    from message_html import sanitize_message_html, strip_lettersmith_style_state
     message = page.get("message") or {}
-    value = sanitize_message_html(str(message.get("html", "")))
-    # The existing font exporter consumes semicolon-terminated declarations.
-    # Terminate each sanitized attribute so a final font declaration cannot
-    # consume another page's HTML when documents are collected in one pass.
-    value = STYLE_ATTR_RE.sub(lambda match: ' style=' + match.group(1) + match.group(2).rstrip(';') + ';' + match.group(1), value)
+    value = strip_lettersmith_style_state(sanitize_message_html(str(message.get("html", ""))))
     sources = {}
     for reference in legacy._runtime_asset_references(value):
         if not reference or reference.startswith(("#", "data:")):
@@ -165,6 +161,7 @@ def _active_signature(render):
     import Template
     from message_html import extract_font_families
     from font_export import inspect_font_family
+    from letter_page import MESSAGE_RENDER_FONT_FAMILY
     digest = hashlib.sha256()
     pages = []
     dependencies = {}
@@ -208,7 +205,10 @@ def _active_signature(render):
             except (OSError, ValueError, ProjectRepositoryError):
                 selected["content"] = "missing"
         tracks.append(selected)
-    for family in extract_font_families("\n".join(documents)):
+    families = extract_font_families("\n".join(documents))
+    if any(documents) and MESSAGE_RENDER_FONT_FAMILY.casefold() not in {family.casefold() for family in families}:
+        families.append(MESSAGE_RENDER_FONT_FAMILY)
+    for family in families:
         for face in inspect_font_family(presentation_root, family).faces:
             dependencies[f"font:{family}:{face.weight}:{face.style}:{face.collection_index}"] = content_digest(face.source_path)
     for name in legacy.CONTROL_FILES:
@@ -232,7 +232,7 @@ def _active_signature(render):
     return digest.hexdigest()
 
 
-def capture_render(session, output_mode="display", *, presentation_root=None) -> RenderInput:
+def capture_render(session, output_mode="display", *, presentation_root=None, include_audio=True) -> RenderInput:
     """Capture the foundation render snapshot without projection or mutation."""
     if output_mode not in ("preview", "display"):
         raise ValueError("Output mode must be preview or display.")
@@ -242,8 +242,11 @@ def capture_render(session, output_mode="display", *, presentation_root=None) ->
     model = session.project
     with model.mutation_scope():
         snapshot = model.render_snapshot()
+    if not include_audio:
+        snapshot.pop("sound", None)
     targets = tuple(session.capture_target(page["id"], fields=("type", "name", "artwork", "message", "design_overrides", "$order"), include_shared=False) for page in snapshot["pages"])
-    project_target = session.capture_project_target(fields=("metadata", "shared_settings", "presentation", "sound", "recovery"))
+    fields = ("metadata", "shared_settings", "presentation", "recovery")
+    project_target = session.capture_project_target(fields=(*fields, "sound") if include_audio else fields)
     render = RenderInput(_freeze(snapshot), session.project_root, session.asset_root or session.project_root,
                          identity, snapshot["project_id"], snapshot["revision"], output_mode, targets=targets,
                          presentation_root=Path(presentation_root).resolve() if presentation_root is not None else None,
@@ -387,14 +390,14 @@ def _render_artwork(render, page, index, destination, copier, previous=None, reu
         artwork = Image.new("RGB", (640, 960), "#292929")
         ImageDraw.Draw(artwork).text((36, 80), "Artwork missing - preview only", fill="white")
         artwork.save(placeholder)
-        return relative, None
+        return relative, None, None
     with Image.open(source) as image:
         suffix = {"PNG": ".png", "JPEG": ".jpg", "GIF": ".gif", "WEBP": ".webp", "BMP": ".bmp"}[image.format]
         animated = image.format == "GIF" and getattr(image, "n_frames", 1) > 1
     relative = f"gallery/pages/{key}/artwork{suffix}"
     copier(source, destination / relative)
     if not animated:
-        return relative, None
+        return relative, None, destination / relative
     info = inspect_gif(source)
     settings = normalize_gif_settings(page["artwork"].get("animation"))
     poster = destination / f"gallery/pages/{key}/poster.png"
@@ -421,7 +424,7 @@ def _render_artwork(render, page, index, destination, copier, previous=None, reu
     return sources[0], {"slot": page["id"], "render_mode": "frames", "source": relative,
                         "preview_source": poster.relative_to(destination).as_posix(), "frames": sources,
                         "source_digest": source_digest, "durations_ms": list(info.durations_ms),
-                        "embedded_play_count": info.embedded_play_count, **settings}
+                        "embedded_play_count": info.embedded_play_count, **settings}, poster
 
 
 def build_render_to(render: RenderInput, destination, *, seed_sfx=True, reuse_play_directory=None, cancelled=None) -> Path:
@@ -430,7 +433,10 @@ def build_render_to(render: RenderInput, destination, *, seed_sfx=True, reuse_pl
     from Template import template_for_project_pages, TEMPLATE_CSS, TEMPLATE_JS
     from curtain_color import curtain_variant_rgbs, get_curtain_display_colors, write_recolored_banner_image
     from font_export import build_embedded_font_payload
+    from letter_page import MESSAGE_RENDER_FONT_FAMILY
     from letter_page import letter_page_style_from_settings
+    from page_turn import page_turn_colors_css
+    from settings_store import CURTAIN_STYLE_NORMAL_DARK
     presentation_root = render.presentation_root or render.project_root
     target = _io_path(destination)
     if target.exists() and any(target.iterdir()):
@@ -453,10 +459,11 @@ def build_render_to(render: RenderInput, destination, *, seed_sfx=True, reuse_pl
         except (OSError, ValueError):
             pass
     settings = _settings(render)
-    pages, animations = [], {}
+    pages, animations, page_images = [], {}, []
     for index, page in enumerate(render.snapshot["pages"]):
         check_cancelled()
-        source, animation = _render_artwork(render, page, index, target, copier.copy, previous, reuse_root)
+        source, animation, page_image = _render_artwork(render, page, index, target, copier.copy, previous, reuse_root)
+        page_images.append(page_image)
         if animation:
             animations[str(index)] = animation
         message_html, sources = _message_sources(render, page) if page.get("message") is not None else ("", {})
@@ -481,7 +488,8 @@ def build_render_to(render: RenderInput, destination, *, seed_sfx=True, reuse_pl
     # avoids one page's font export deleting another page's emitted font files.
     separator = "<!--forge-document-" + secrets.token_hex(24) + "-->"
     fonts = build_embedded_font_payload(presentation_root, separator.join(page["message_html"] for page in pages), target / "gallery/fonts",
-                                        reuse_fonts_dir=Path(reuse_play_directory) / "gallery/fonts" if reuse_play_directory else None)
+                                        reuse_fonts_dir=Path(reuse_play_directory) / "gallery/fonts" if reuse_play_directory else None,
+                                        message_default_family=MESSAGE_RENDER_FONT_FAMILY if any(page["message_html"] for page in pages) else "")
     for page, document in zip(pages, fonts.html.split(separator)):
         page["message_html"] = document
     cover = next((page for page in render.snapshot["pages"] if page["type"] == "cover" and page["artwork"].get("asset")), None)
@@ -490,6 +498,8 @@ def build_render_to(render: RenderInput, destination, *, seed_sfx=True, reuse_pl
     except FileNotFoundError:
         analysis = target / "missing-cover"
     colors = curtain_variant_rgbs(analysis)
+    cover_turn_rgb = colors[CURTAIN_STYLE_NORMAL_DARK] if cover is render.snapshot["pages"][0] else None
+    turn_css = page_turn_colors_css(page_images, cover_rgb=cover_turn_rgb)
     style = legacy.normalize_curtain_style(settings.get("curtain_style"))
     display = get_curtain_display_colors(style, colors)
     controls = presentation_root / legacy.USER_CONTROLS_DIR
@@ -505,23 +515,27 @@ def build_render_to(render: RenderInput, destination, *, seed_sfx=True, reuse_pl
         sound_records.append({"filename": filename, "display_title": str(track.get("display_title", ""))})
     sound = render.snapshot.get("sound", {})
     crossfade = max(0, int(sound.get("crossfade_ms", 1000 if sound.get("mode") == "playlist" and len(playlist) > 1 else 0)))
-    atomic_write_json(target / "gallery/sounds" / legacy.BUILD_SOUND_MANIFEST_NAME, {"version": 1, "tracks": sound_records, "crossfade_ms": crossfade, "mode": sound.get("mode", "single")})
+    volume = legacy._starting_volume_from_settings(settings)
+    try:
+        volume = max(0, min(100, int(sound.get("volume", volume))))
+    except (ValueError, TypeError, OverflowError):
+        pass
+    if sound.get("muted") is True:
+        volume = 0  # Preserve silence in projects saved with the old recipient mute.
+    atomic_write_json(target / "gallery/sounds" / legacy.BUILD_SOUND_MANIFEST_NAME,
+                      {"version": 1, "tracks": sound_records, "crossfade_ms": crossfade,
+                       "mode": sound.get("mode", "single"), "volume": volume})
     legacy._seed_sfx_into_build(project_root=presentation_root, sounds_dst=target / "gallery/sounds", seed_sfx=seed_sfx, copy_file=copier.copy)
     title = legacy._title_from_settings(settings, legacy._recipient_from_settings(settings))
-    volume = sound.get("volume", legacy._starting_volume_from_settings(settings))
-    try:
-        volume = max(0, min(100, int(volume)))
-    except (ValueError, TypeError):
-        volume = legacy._starting_volume_from_settings(settings)
     # Insert sanitized documents only after expanding the trusted shell.
     from Template import TEMPLATE_HTML
     content = TEMPLATE_HTML
-    content = content.replace('<body>', '<body data-initial-muted="' + str(bool(sound.get("muted", False))).lower()
-                              + '" data-playback-id="' + html.escape(render.project_id + ':' + render.source_fingerprint, quote=True) + '">')
+    content = content.replace('<body>', '<body data-playback-id="'
+                              + html.escape(render.project_id + ':' + render.source_fingerprint, quote=True) + '">')
     replacements = {"CSP_NONCE": secrets.token_urlsafe(24), "TITLE": html.escape(title, quote=True),
                     "TITLE_BANNER_TEXT_RGB": legacy._rgb_css_value(display.foreground),
                     "HAS_MESSAGE_JSON": legacy._script_json(any(page["message_html"] for page in pages)),
-                    "INITIAL_VOLUME": str(volume), "INITIAL_MUTED": str(bool(sound.get("muted", False))).lower(),
+                    "INITIAL_VOLUME": str(volume), "INITIAL_MUTED": "false",
                     "MESSAGE_OVERLAY_STYLE": "", "MESSAGE_HTML": "",
                     "MUSIC_PLAYLIST_JSON": legacy._script_json(playlist), "MUSIC_CROSSFADE_MS": str(crossfade),
                     "MUSIC_PRELOAD_HTML": f'<link rel="preload" as="audio" href="{playlist[0]}">' if playlist else "",
@@ -531,7 +545,7 @@ def build_render_to(render: RenderInput, destination, *, seed_sfx=True, reuse_pl
     content = template_for_project_pages(pages, template_html=content,
                                          transition=render.snapshot["presentation"].get("transition"))
     atomic_write_text(target / "index.html", content)
-    atomic_write_text(target / "styles.css", fonts.css + "\n" + TEMPLATE_CSS)
+    atomic_write_text(target / "styles.css", f"{fonts.css}\n{TEMPLATE_CSS}\n{turn_css}\n")
     atomic_write_text(target / "script.js", TEMPLATE_JS)
     state = {"schema_version": legacy.BUILD_SCHEMA_VERSION, "renderer": "canonical", "project_id": render.project_id,
              "session_id": render.session_id, "revision": render.revision, "output_mode": render.output_mode,

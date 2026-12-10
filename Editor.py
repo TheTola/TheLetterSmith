@@ -118,7 +118,7 @@ from letter_page import (
 )
 from message_format import message_plain_text, normalize_ultralinks_in_document
 from message_resources import load_message_image
-from project_save import ProjectNotReadyError, ProjectSaveService
+from project_save import ProjectSaveService
 from project_state import ProjectStateController
 from project_paths import application_paths
 from ui_sounds import EDITOR_WINDOW_OBJECT_NAME, UiSound, play_ui_sound
@@ -144,7 +144,6 @@ from named_text_styles import (
     default_style_set,
 )
 from named_text_style_document import NamedTextStyleDocument
-from message_history import SIGNIFICANT_MESSAGE_CHANGES, message_change_count
 from named_text_style_preview import (
     StyleSelectionMenu,
     add_style_preview_submenu,
@@ -1254,7 +1253,6 @@ class Editor(QDialog):
         self._find_dialog: Optional[FindReplaceDialog] = None
         self._closing = False
         self._save_in_progress = False
-        self._discard_changes = False
 
         # Tracks the most recent spacing selection (used to force identical browser output).
         self._export_line_spacing: Optional[float] = (
@@ -1263,8 +1261,8 @@ class Editor(QDialog):
         )
 
         self._autosave_timer = QtCore.QTimer(self)
-        self._autosave_timer.setInterval(0 if self._bound_document else 5 * 60 * 1000)
-        self._autosave_timer.setSingleShot(self._bound_document)
+        self._autosave_timer.setInterval(0 if self._bound_document else 1500)
+        self._autosave_timer.setSingleShot(True)
         self._autosave_timer.timeout.connect(self._autosave_now)
         self._language_check_timer = QtCore.QTimer(self)
         self._language_check_timer.setSingleShot(True)
@@ -1318,9 +1316,10 @@ class Editor(QDialog):
             self._prepared_html() if not self._unsupported_style_state else self.message_html
         )
         self._initializing = False
-        if self._bound_document and self._unsupported_style_state:
+        if self._unsupported_style_state:
             self.editor.setReadOnly(True)
             self.toolbar.setEnabled(False)
+            self._set_save_controls_enabled(False)
 
     def showEvent(self, event: QtGui.QShowEvent) -> None:
         super().showEvent(event)
@@ -2708,7 +2707,7 @@ class Editor(QDialog):
     def get_edited_html(self) -> str:
         if self._bound_document and not self._bound_dirty:
             return self._last_persisted_html
-        if self._discard_changes:
+        if self._unsupported_style_state:
             return self._last_persisted_html or self.message_html
         content = self._prepared_html()
         if self._last_persisted_html and content == self._persisted_document_html:
@@ -2752,8 +2751,7 @@ class Editor(QDialog):
             or not self.project_state.is_project_ready
         ):
             return
-        if not self._autosave_timer.isActive():
-            self._autosave_timer.start()
+        self._autosave_timer.start()
 
     def _autosave_now(self) -> None:
         if self._bound_document:
@@ -2767,37 +2765,16 @@ class Editor(QDialog):
             or not self.project_state.is_project_ready
         ):
             return
-        try:
-            content = self._prepared_html()
-            changes = message_change_count(self._persisted_document_html, content)
-            if changes == 0:
-                self._autosave_timer.stop()
-                return
-            if changes <= SIGNIFICANT_MESSAGE_CHANGES:
-                return
-            self.project_save_service.save_message(
-                content,
-                workspace_path=self.message_path,
-                reason="autosave",
-            )
-            self._sync_message_assets()
-            self._last_persisted_html = content
-            self._persisted_document_html = content
-            self._autosave_timer.stop()
-            self.autosaved.emit(content)
-        except ProjectNotReadyError:
-            return
-        except Exception as error:
-            # Autosave remains quiet in the UI, but the failure is diagnosable.
-            self._record_failure("autosave letter", error)
-            return
+        self._save_document(automatic=True)
 
-    def _save_document(self) -> bool:
+    def _save_document(self, *, automatic: bool = False, closing: bool = False) -> bool:
         if self._bound_document:
             return self.flush_document()
         if self._save_in_progress:
             return False
         if self._unsupported_style_state:
+            if automatic:
+                return True  # This document is read-only.
             show_lettersmith_message(
                 self,
                 "Newer Letter Style Data",
@@ -2809,28 +2786,34 @@ class Editor(QDialog):
         self._save_in_progress = True
         self._set_save_controls_enabled(False)
         try:
-            try:
-                self._apply_safe_language_corrections()
-            except Exception as error:
-                self._record_failure("proofread letter before save", error)
+            if not automatic:
+                try:
+                    self._apply_safe_language_corrections()
+                except Exception as error:
+                    self._record_failure("proofread letter before save", error)
             self._autosave_timer.stop()
             content = self._prepared_html()
             normalized_content = content
+            if automatic and content == self._persisted_document_html:
+                return True
             if self._last_persisted_html and content == self._persisted_document_html:
                 content = self._last_persisted_html
             self.project_save_service.save_message(
                 content,
                 workspace_path=self.message_path,
-                reason="manual-save",
+                reason="autosave" if automatic else "manual-save",
             )
             self._sync_message_assets()
             self._last_persisted_html = content
             self._persisted_document_html = normalized_content
             self.autosaved.emit(content)
-            play_ui_sound(UiSound.SAVED)
+            if not automatic:
+                play_ui_sound(UiSound.SAVED)
             return True
         except Exception as error:
             log_path = self._record_failure("save letter", error)
+            if automatic and not closing:
+                return False
             play_ui_sound(UiSound.ERROR)
             detail = (
                 f"\n\nDetails were recorded in:\n{log_path}"
@@ -2867,61 +2850,7 @@ class Editor(QDialog):
     def _request_close(self) -> None:
         if self._closing:
             return
-        if self._bound_document:
-            if self.flush_document():
-                self._finish_close()
-            return
-        if self._unsupported_style_state:
-            confirmation = LetterSmithConfirmationDialog(
-                self,
-                title="Newer Letter Style Data",
-                question=(
-                    "This letter uses style data from a newer LetterSmith version "
-                    "and cannot be saved here. Close without saving changes?"
-                ),
-                primary_text="Discard and Close",
-                secondary_text="Keep Editing",
-                secondary_accepts=True,
-                cancel_text="Cancel",
-                click_outside_dismiss=False,
-                width=520,
-            )
-            confirmation.exec()
-            if confirmation.choice == "primary":
-                self._discard_changes = True
-                self._finish_close()
-            return
-        try:
-            current = self._prepared_html()
-        except Exception as error:
-            self._record_failure("prepare letter before close", error)
-            show_lettersmith_message(
-                self,
-                "Editor Error",
-                "The Editor could not verify the current letter, so it was kept "
-                "open. Details were recorded in editor_error.log.",
-            )
-            return
-        if self._last_persisted_html and current == self._persisted_document_html:
-            self._finish_close()
-            return
-        confirmation = LetterSmithConfirmationDialog(
-            self,
-            title="Unsaved Changes",
-            question="Save changes before closing the Editor?",
-            primary_text="Save",
-            secondary_text="Discard",
-            secondary_accepts=True,
-            destructive_secondary=True,
-            cancel_text="Cancel",
-            click_outside_dismiss=False,
-            width=500,
-        )
-        confirmation.exec()
-        if confirmation.choice == "primary":
-            self.save_and_close()
-        elif confirmation.choice == "secondary":
-            self._discard_changes = True
+        if self._save_document(automatic=True, closing=True):
             self._finish_close()
 
     def _finish_close(self) -> None:
@@ -3140,10 +3069,24 @@ class Editor(QDialog):
             if not greeting:
                 return
         else:
-            greeting = greetings[0] if greetings else f"Dear {self.recipient_name},"
+            greeting = greetings[0] if greetings else "Dear {recipient},"
+        name = self.recipient_name.strip()
+        span = None
+        if "{recipient}" in greeting:
+            prefix, _, suffix = greeting.partition("{recipient}")
+            greeting = prefix + name + suffix
+            if name:
+                span = (len(prefix), len(prefix) + len(name))
+        elif name:
+            matches = list(re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", greeting, re.IGNORECASE))
+            if len(matches) == 1:
+                span = matches[0].span()
+        if span is not None:
+            offsets = self.editor._python_to_qt_offsets(greeting)
+            span = (offsets[span[0]], offsets[span[1]])
         active_cursor = self.editor.textCursor()
         active_block_format = QTextBlockFormat(active_cursor.blockFormat())
-        self.named_styles.insert_salutation(greeting, active_block_format)
+        self.named_styles.insert_salutation(greeting, active_block_format, span)
 
     def open_find_replace(self) -> None:
         if self._find_callback is not None:

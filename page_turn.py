@@ -1,7 +1,49 @@
 """Canvas renderer embedded in the Letter Smith viewer and portable exports."""
 
+from collections.abc import Sequence
+from pathlib import Path
+
+from PIL import Image
+
+from curtain_color import RGB, curtain_variant_rgbs
+from settings_store import CURTAIN_STYLE_NORMAL_DARK
+
+
+def page_turn_colors_css(
+    page_images: Sequence[Path | None], *, cover_rgb: RGB | None = None
+) -> str:
+    """Emit the cover tint and one shared paper tint for the remaining pages."""
+    if cover_rgb is None:
+        cover_rgb = curtain_variant_rgbs(page_images[0])[CURTAIN_STYLE_NORMAL_DARK]
+
+    page_colors: list[RGB] = []
+    for path in page_images[1:]:
+        if path is None:
+            continue
+        try:
+            with Image.open(path) as image:
+                red, green, blue, alpha = image.convert("RGBA").resize(
+                    (1, 1), Image.Resampling.BOX
+                ).getpixel((0, 0))
+        except OSError:
+            continue
+        if alpha:
+            page_colors.append((red, green, blue))
+
+    paper_rgb = (237, 230, 217)
+    if page_colors:
+        # Weight each page equally, then tint the resulting color toward white.
+        paper_rgb = tuple(
+            round(0.30 * sum(channels) / len(channels) + 0.70 * 255)
+            for channels in zip(*page_colors)
+        )
+    cover = ",".join(map(str, cover_rgb))
+    paper = ",".join(map(str, paper_rgb))
+    return f":root{{--cover-turn-rgb:{cover};--page-turn-rgb:{paper}}}"
+
+
 PAGE_TURN_JS = r"""
-function createPageTurn(canvas, stage, leafImage, pageImage, isCover, transition = 'classic', curtains = []){
+function createPageTurn(canvas, stage, leafImage, pageImage, isCover, transition = 'classic', curtains = [], firstPage = isCover){
   if (!leafImage?.naturalWidth || !pageImage?.naturalWidth) return null;
   const context = canvas.getContext('2d');
   if (!context) return null;
@@ -11,7 +53,12 @@ function createPageTurn(canvas, stage, leafImage, pageImage, isCover, transition
   const columns = 20;
   const rows = 4;
   const thickness = isCover ? .012 : .006;
-  const binding = isCover ? '#493347' : '#ac997e';
+  const colorProperty = firstPage ? '--cover-turn-rgb' : '--page-turn-rgb';
+  const color = getComputedStyle(stage).getPropertyValue(colorProperty).trim()
+    || (firstPage ? '46,46,46' : '237,230,217');
+  const channels = color.split(',').map(Number);
+  const shade = factor => `rgb(${channels.map(channel => Math.min(255, Math.round(channel * factor))).join(',')})`;
+  const binding = shade(.78);
   const limit = (value, min, max) => Math.min(Math.max(value, min), max);
   const mix = (from, to, amount) => from + (to - from) * amount;
   const ease = value => {
@@ -53,8 +100,8 @@ function createPageTurn(canvas, stage, leafImage, pageImage, isCover, transition
     const paint = texture.getContext('2d');
     if (!paint) return null;
     const wash = paint.createRadialGradient(110, 105, 12, 120, 145, 265);
-    wash.addColorStop(0, isCover ? '#563c50' : '#f4e8cf');
-    wash.addColorStop(1, isCover ? '#291d30' : '#cfba9a');
+    wash.addColorStop(0, shade(1));
+    wash.addColorStop(1, shade(firstPage ? .58 : .88));
     paint.beginPath();
     paint.roundRect(0, 0, 240, 360, Math.min(14, 240 * leaf.radius / leaf.w));
     paint.clip();
@@ -231,7 +278,7 @@ function createPageTurn(canvas, stage, leafImage, pageImage, isCover, transition
       const bottom = Math.min(box.y + box.h, last.y);
       const spine = context.createLinearGradient(left, 0, right, 0);
       spine.addColorStop(0, binding);
-      spine.addColorStop(.36, isCover ? '#72576c' : '#c6b497');
+      spine.addColorStop(.36, shade(firstPage ? 1.18 : .93));
       spine.addColorStop(1, binding);
       context.shadowColor = 'transparent';
       context.fillStyle = spine;
@@ -257,7 +304,7 @@ function createPageTurn(canvas, stage, leafImage, pageImage, isCover, transition
     context.globalAlpha = .23 * Math.sin(radians);
     context.filter = `blur(${Math.max(2, leafBox.w * .045) * pixelRatio}px)`;
     polygon(cast);
-    context.fillStyle = '#1d1420';
+    context.fillStyle = '#171717';
     context.fill();
     context.restore();
   }

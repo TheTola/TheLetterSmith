@@ -411,19 +411,20 @@ class ImagesStripTests(unittest.TestCase):
             self.assertLess(rect.bottom(), strip_y)
         self.assertLess(self.tab.pwrite_fab.x(), self.tab.name_edit.x())
         self.assertTrue(self.tab.add_button.isVisibleTo(self.tab))
-        self.assertTrue(self.tab.page_actions_button.isVisible())
-        self.assertEqual(self.tab.page_actions_button.accessibleName(), "Page actions")
+        self.assertFalse(any(button.accessibleName() == "Page actions" for button in self.tab.findChildren(QtWidgets.QToolButton)))
         for button in (self.tab.import_button, self.tab.stock_button,
                        self.tab.duplicate_button, self.tab.delete_button, self.tab.more_button,
                        self.tab.undo_button):
             self.assertFalse(button.isVisibleTo(self.tab))
         self.assertFalse(self.tab.limit_label.isVisibleTo(self.tab))
 
-    def test_visible_card_menu_and_title_rename_the_selected_page(self):
+    def test_keyboard_card_menu_and_title_rename_the_selected_page(self):
         from images_grid import _title_rect
         from ui_dialogs import LetterSmithInputDialog
 
         self.select(self.first)
+        strip = self.tab.page_list
+        strip.setFocus()
         actions = []
 
         def inspect_menu():
@@ -432,7 +433,7 @@ class ImagesStripTests(unittest.TestCase):
             menu.close()
 
         QtCore.QTimer.singleShot(0, self.tab, inspect_menu)
-        QtTest.QTest.mouseClick(self.tab.page_actions_button, QtCore.Qt.LeftButton)
+        QtTest.QTest.keyClick(strip, QtCore.Qt.Key_F10, QtCore.Qt.ShiftModifier)
         self.assertIn("Duplicate page", actions)
         self.assertIn("Delete page…", actions)
         self.assertIn("Rename page…", actions)
@@ -443,7 +444,6 @@ class ImagesStripTests(unittest.TestCase):
             QtTest.QTest.mouseClick(dialog.accept_button, QtCore.Qt.LeftButton)
 
         QtCore.QTimer.singleShot(0, self.tab, rename)
-        strip = self.tab.page_list
         QtTest.QTest.mouseDClick(strip.viewport(), QtCore.Qt.LeftButton,
                                 pos=_title_rect(strip.visualItemRect(strip.currentItem())).center())
         self.assertEqual(self.page(self.first)["name"], "Renamed from card")

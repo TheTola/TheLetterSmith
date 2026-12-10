@@ -193,7 +193,7 @@ class LetterProofreadingDialog(LetterSmithDialog):
         self.grammar = get_grammar_service()
         self.finished.connect(lambda _: self.grammar.cancel(self))
         self.queue = deque((page, start, text) for page in pages
-                           for start, text in proofreading_chunks(page.text)) if self.grammar.ready() else deque()
+                           for start, text in proofreading_chunks(page.text))
         self.next_grammar_check()
 
     def add_issues(self, page, issues):
@@ -218,7 +218,7 @@ class LetterProofreadingDialog(LetterSmithDialog):
         if not self.queue:
             self.finish_review()
             return
-        self.status.setText("Checking local grammar…")
+        self.status.setText("Checking grammar…")
         page, start, original = self.queue.popleft()
 
         def completed(_identity, corrected, error):
@@ -235,7 +235,7 @@ class LetterProofreadingDialog(LetterSmithDialog):
     def finish_review(self, error=""):
         count = sum(len(items) for items in self.seen.values())
         status = f"{count} writing suggestions." if count else "No writing suggestions."
-        self.status.setText(f"{status} Local grammar check failed. {error}" if error else status)
+        self.status.setText(f"{status} {error}" if error else status)
         for group in self.groups.values():
             if not group.childCount():
                 group.setText(1, "No suggestions")

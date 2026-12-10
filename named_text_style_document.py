@@ -40,6 +40,7 @@ from named_text_styles import (
 _ROOT_SET_PROPERTY = int(QTextFormat.UserProperty) + 40
 _BLOCK_STYLE_PROPERTY = int(QTextFormat.UserProperty) + 41
 _CHAR_OVERRIDE_PROPERTY = int(QTextFormat.UserProperty) + 42
+_RECIPIENT_PROPERTY = int(QTextFormat.UserProperty) + 43
 _BITS = {name: 1 << index for index, name in enumerate(STYLE_PROPERTIES)}
 _ALL_BITS = sum(_BITS.values())
 _ROOT_TABLE_OPEN = re.compile(
@@ -382,7 +383,8 @@ class NamedTextStyleDocument:
         self._run_edit(change)
 
     def insert_salutation(
-        self, greeting: str, body_block_format: QTextBlockFormat
+        self, greeting: str, body_block_format: QTextBlockFormat,
+        recipient_span: tuple[int, int] | None = None,
     ) -> None:
         """Insert a Title greeting and a Normal body as one undoable edit."""
         if not isinstance(greeting, str) or not greeting:
@@ -404,6 +406,14 @@ class NamedTextStyleDocument:
             body_block = greeting_block.next()
             self._set_block_style(greeting_block, "title")
             self._format_block(greeting_block, title, clear_overrides=True)
+            if recipient_span is not None:
+                start, end = recipient_span
+                field = QTextCursor(greeting_block)
+                field.setPosition(greeting_block.position() + start)
+                field.setPosition(greeting_block.position() + end, QTextCursor.KeepAnchor)
+                marker = QTextCharFormat()
+                marker.setProperty(_RECIPIENT_PROPERTY, field.selectedText())
+                field.mergeCharFormat(marker)
             self._set_block_style(body_block, "normal_text")
             self._format_block(body_block, normal, clear_overrides=True)
         finally:
@@ -412,6 +422,52 @@ class NamedTextStyleDocument:
         self.editor.setTextCursor(cursor)
         self.editor.setCurrentCharFormat(normal_format)
         self._sync_active_set()
+
+    @classmethod
+    def _recipient_spans(cls, block: QTextBlock) -> list[dict[str, object]]:
+        spans = []
+        position = block.position()
+        for start, end, fmt in cls._text_fragments(block):
+            name = fmt.property(_RECIPIENT_PROPERTY)
+            if not name:
+                continue
+            start, end = start - position, end - position
+            if spans and spans[-1]["end"] == start and spans[-1]["name"] == name:
+                spans[-1]["end"] = end
+            else:
+                spans.append({"start": start, "end": end, "name": name})
+        cursor = QTextCursor(block)
+        intact = []
+        for span in spans:
+            cursor.setPosition(position + span["start"])
+            cursor.setPosition(position + span["end"], QTextCursor.KeepAnchor)
+            if cursor.selectedText() == span["name"]:
+                intact.append(span)
+        return intact
+
+    def update_salutation_recipient(self, name: str) -> bool:
+        document = self.editor.document()
+        changes = []
+        block = document.begin()
+        while block.isValid():
+            changes.extend((block.position() + span["start"], block.position() + span["end"])
+                           for span in self._recipient_spans(block) if span["name"] != name)
+            block = block.next()
+        if not changes:
+            return False
+
+        def update(cursor):
+            for start, end in reversed(changes):
+                cursor.setPosition(start)
+                cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor)
+                fmt = cursor.charFormat()
+                fmt.setProperty(_RECIPIENT_PROPERTY, name)
+                cursor.setPosition(start)
+                cursor.setPosition(end, QTextCursor.KeepAnchor)
+                cursor.insertText(name, fmt)
+
+        self._run_edit(update)
+        return True
 
     def selected_style(self) -> str | None:
         styles = {_style_key(block) for block in self._target_blocks()}
@@ -813,7 +869,11 @@ class NamedTextStyleDocument:
                     spans[-1]["end"] = offset_end
                 else:
                     spans.append({"start": offset_start, "end": offset_end, "mask": mask})
-            blocks.append({"style": _style_key(block), "overrides": spans})
+            state = {"style": _style_key(block), "overrides": spans}
+            recipients = self._recipient_spans(block)
+            if recipients:
+                state["recipients"] = recipients
+            blocks.append(state)
             block = block.next()
         return {
             "schema_version": DOCUMENT_STYLE_SCHEMA_VERSION,
@@ -854,6 +914,14 @@ class NamedTextStyleDocument:
                     cursor.setPosition(lo)
                     cursor.setPosition(hi, QTextCursor.KeepAnchor)
                     cursor.mergeCharFormat(marker)
+                for span in state.get("recipients", ()):
+                    cursor = QTextCursor(block)
+                    cursor.setPosition(block.position() + span["start"])
+                    cursor.setPosition(block.position() + span["end"], QTextCursor.KeepAnchor)
+                    if cursor.selectedText() == span["name"]:
+                        marker = QTextCharFormat()
+                        marker.setProperty(_RECIPIENT_PROPERTY, span["name"])
+                        cursor.mergeCharFormat(marker)
             self.active_set = definitions
         finally:
             document.setUndoRedoEnabled(enabled)

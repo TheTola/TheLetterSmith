@@ -9,6 +9,7 @@ import tempfile
 from threading import Event
 
 from PySide6 import QtCore, QtGui, QtWidgets
+from ui_constants import PREVIEW_VIEWPORTS
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,9 +45,9 @@ class _Build(QtCore.QRunnable):
         try:
             if self.cancelled.is_set() or not self.session.target_is_current(self.target):
                 return
-            render = self.adapter.capture_render(self.session, output_mode="preview")
+            render = self.adapter.capture_render(self.session, output_mode="preview", include_audio=False)
             issues = self.adapter.validate_render(render)
-            if self.external and any(issue.code in {"missing_artwork", "invalid_artwork", "message_resource", "missing_sound"} for issue in issues):
+            if self.external and any(issue.code in {"missing_artwork", "invalid_artwork", "message_resource"} for issue in issues):
                 raise ValueError("A changed resource is missing or incomplete. Repair it or relink it in its editor.")
             warnings = tuple(issue.message for issue in issues
                              if not issue.blocks_preview)
@@ -71,7 +72,7 @@ class SharedMessagePreview(QtWidgets.QWidget):
     def __init__(self, parent, session, cache, adapter):
         super().__init__(parent)
         from PySide6.QtWebEngineCore import (
-            QWebEnginePage, QWebEngineProfile, QWebEngineSettings,
+            QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings,
             QWebEngineUrlRequestInterceptor,
         )
         from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -103,8 +104,7 @@ class SharedMessagePreview(QtWidgets.QWidget):
                 except (OSError, ValueError):
                     return False
 
-        self._page_aspect = 2 / 3
-        self._device_size = None
+        self._device = "window"
         self._zoom = 1.0
         # Create the view before its profile so child destruction releases the
         # page before destroying the profile.
@@ -113,6 +113,17 @@ class SharedMessagePreview(QtWidgets.QWidget):
         self.interceptor = LocalRequests(self.profile)
         self.profile.setUrlRequestInterceptor(self.interceptor)
         self.view.setPage(PreviewPage(self.profile, self.view))
+        device_script = QWebEngineScript()
+        device_script.setName("Messages preview format")
+        device_script.setWorldId(QWebEngineScript.MainWorld)
+        device_script.setInjectionPoint(QWebEngineScript.DocumentCreation)
+        device_script.setSourceCode("""
+            if (location.protocol === 'file:') {
+                const mode = new URLSearchParams(location.search).get('messagesFormat');
+                if (mode === 'portrait' || mode === 'window') window.letterSmithMessagePreview = mode;
+            }
+        """)
+        self.view.page().scripts().insert(device_script)
         self.view.page().setAudioMuted(True)
         self.view.page().setBackgroundColor(QtGui.QColor("#161b22"))
         settings = self.view.settings()
@@ -154,8 +165,9 @@ class SharedMessagePreview(QtWidgets.QWidget):
     def request(self, page_id, *, force=False, external=False, turn_to=None):
         if self._closed:
             return
-        key = (self.session.session_id, page_id, turn_to,
-               self.adapter.render_content_key(self.session.project.render_snapshot()))
+        snapshot = self.session.project.render_snapshot()
+        snapshot.pop("sound", None)
+        key = (self.session.session_id, page_id, turn_to, self.adapter.render_content_key(snapshot))
         if not force and key == self._request_key:
             return
         keep = (self._current is not None and self._page_id == page_id
@@ -228,7 +240,13 @@ class SharedMessagePreview(QtWidgets.QWidget):
         self._resource_stamp = self.adapter.referenced_resource_stamp(render)
         self._view_released = False
         self._unload_pending = False
-        self.view.setUrl(QtCore.QUrl.fromLocalFile(str(Path(temporary.name) / "index.html")))
+        self._open_build()
+
+    def _open_build(self):
+        self._displayed_revision = None
+        url = QtCore.QUrl.fromLocalFile(str(Path(self._current[0].name) / "index.html"))
+        url.setQuery("messagesFormat=" + self._device)
+        self.view.setUrl(url)
 
     def _loaded(self, ok):
         if self.view.url().toString() == "about:blank":
@@ -240,7 +258,9 @@ class SharedMessagePreview(QtWidgets.QWidget):
         if self._closed or self._current is None:
             return
         temporary, render, _ = self._current
-        if Path(self.view.url().toLocalFile()).resolve() != Path(temporary.name) / "index.html":
+        url = self.view.url()
+        if (Path(url.toLocalFile()).resolve() != Path(temporary.name) / "index.html"
+                or QtCore.QUrlQuery(url).queryItemValue("messagesFormat") != self._device):
             return
         if not ok:
             self.status_changed.emit("Shared preview could not be opened.")
@@ -251,10 +271,10 @@ class SharedMessagePreview(QtWidgets.QWidget):
             return
         self._cleanup_retired()
         revision = self._revision
-        page_id, turn_to = self._page_id, self._turn_to
+        page_id, turn_to, device = self._page_id, self._turn_to, self._device
 
         def selected(success):
-            if self._closed or revision != self._revision:
+            if self._closed or revision != self._revision or device != self._device:
                 return
             if not success:
                 self.status_changed.emit("The shared viewer could not open the requested preview.")
@@ -271,18 +291,16 @@ class SharedMessagePreview(QtWidgets.QWidget):
         if turn_to is not None:
             script = f"window.LetterSmithViewer?.previewTurn({json.dumps(page_id)}, {json.dumps(turn_to)})"
         else:
-            script = ("(() => { const viewer = window.LetterSmithViewer; "
-                      f"if (!viewer || !viewer.goToPage({json.dumps(page_id)})) return false; "
-                      "document.getElementById('curtain-overlay')?.click(); return true; })()")
+            script = f"window.LetterSmithViewer?.previewMessage({json.dumps(page_id)})"
         self.view.page().runJavaScript(script, selected)
 
     def _inspect_page(self):
-        revision = self._revision
+        revision, device = self._revision, self._device
         if self._displayed_revision != revision:
             return
 
         def inspected(state):
-            if (self._closed or revision != self._revision or self._current is None
+            if (self._closed or revision != self._revision or device != self._device or self._current is None
                     or self._displayed_revision != revision):
                 return
             try:
@@ -298,21 +316,13 @@ class SharedMessagePreview(QtWidgets.QWidget):
             contrast = state.get("contrast")
             if page_id == self._page_id and not self._warning and isinstance(contrast, (int, float)):
                 self.contrast_changed.emit(float(contrast))
-            _, render, warnings = self._current
-            page = next(((i, p) for i, p in enumerate(render.snapshot["pages"], 1) if p["id"] == page_id), None)
-            if page is not None:
-                i, data = page
-                note = f"Preview — Page {i} — {data.get('name') or 'Letter'}. Sound muted."
-                if page_id != self._page_id:
-                    note += " Editor selection is unchanged."
-                if warnings:
-                    note += " " + " ".join(warnings)
-                if self._warning:
-                    note += " " + self._warning
-                for issue in state.get("issues", []):
-                    if isinstance(issue, dict) and issue.get("page_id") == page_id and isinstance(issue.get("message"), str):
-                        note += " " + issue["message"]
-                self.status_changed.emit(note)
+            notes = list(self._current[2])
+            if self._warning:
+                notes.append(self._warning)
+            for issue in state.get("issues", []):
+                if isinstance(issue, dict) and issue.get("page_id") == page_id and isinstance(issue.get("message"), str):
+                    notes.append(issue["message"])
+            self.status_changed.emit(" ".join(notes))
 
         self.view.page().runJavaScript(
             "JSON.stringify({page_id: window.LetterSmithViewer?.currentPageId() || null, "
@@ -346,32 +356,23 @@ class SharedMessagePreview(QtWidgets.QWidget):
         self._zoom = max(0.25, min(2.0, value / 100))
         self._fit_view()
 
-    def set_device(self, size):
-        self._device_size = size
+    def set_device(self, mode):
+        if mode not in PREVIEW_VIEWPORTS or mode == self._device:
+            return
+        self._device = mode
         self._fit_view()
-
-    def set_page_aspect(self, width, height):
-        if width > 0 and height > 0:
-            self._page_aspect = width / height
-            self._fit_view()
+        if self._current is not None:
+            self._open_build()
 
     def _fit_view(self):
-        zoom = self._zoom
-        if self._device_size is not None:
-            viewport_width, viewport_height = self._device_size
-            scale = min(self.width() / viewport_width, self.height() / viewport_height)
-            frame_scale = scale * min(1.0, zoom)
-            width = round(viewport_width * frame_scale)
-            height = round(viewport_height * frame_scale)
-            # Scale the actual browser viewport so the viewer's media queries
-            # use device dimensions even when the preview is fitted to a panel.
-            zoom *= scale
-        else:
-            width = min(self.width(), round(self.height() * self._page_aspect))
-            height = min(self.height(), round(width / self._page_aspect))
+        viewport_width, viewport_height = PREVIEW_VIEWPORTS[self._device]
+        scale = min(self.width() / viewport_width, self.height() / viewport_height)
+        frame_scale = scale * min(1.0, self._zoom)
+        width = round(viewport_width * frame_scale)
+        height = round(viewport_height * frame_scale)
         self.view.setGeometry((self.width() - width) // 2,
                               (self.height() - height) // 2, width, height)
-        self.view.setZoomFactor(max(0.25, min(5.0, zoom)))
+        self.view.setZoomFactor(max(0.25, min(5.0, scale * self._zoom)))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

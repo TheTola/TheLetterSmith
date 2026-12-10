@@ -140,9 +140,7 @@ AUDIO_FILES_FILTER = "Audio Files (*.mp3 *.wav *.ogg *.aac *.m4a *.flac)"
 
 ANALYSIS_SETTINGS_KEY = "enable_sound_analysis"
 LAST_MUSIC_FOLDER_KEY = "last_music_folder"
-PREVIEW_VOLUME_KEY = "sound_preview_volume"
 PREVIEW_MUTED_KEY = "sound_preview_muted"
-DEFAULT_PREVIEW_VOLUME = 35
 CROSSFADE_MS = 1000
 LOOP_DELAY_MS = 1200
 _ARTWORK_ALPHA_THRESHOLD = 10
@@ -536,16 +534,14 @@ class WaveformSlider(CleanSlider):
 
 
 class _PreviewVolumeControls(QtWidgets.QWidget):
-    changed = QtCore.Signal(int, bool)
-
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(5)
-        row.addWidget(QtWidgets.QLabel("Preview volume"))
+        row.addWidget(QtWidgets.QLabel("Volume"))
         self.volume = CleanSlider()
-        self.volume.setAccessibleName("Preview volume")
+        self.volume.setAccessibleName("Volume")
         self.volume.setRange(0, 100)
         self.volume.setFixedWidth(90)
         self.value_label = QtWidgets.QLabel()
@@ -558,19 +554,15 @@ class _PreviewVolumeControls(QtWidgets.QWidget):
         row.addWidget(self.volume)
         row.addWidget(self.value_label)
         row.addWidget(self.mute)
-        self.set_levels(DEFAULT_PREVIEW_VOLUME, False)
-        self.volume.valueChanged.connect(self._changed)
-        self.mute.toggled.connect(self._changed)
+        self.set_levels(STARTING_VOLUME, False)
+        self.volume.valueChanged.connect(self._refresh)
+        self.mute.toggled.connect(self._refresh)
 
     def set_levels(self, volume: int, muted: bool) -> None:
         with QtCore.QSignalBlocker(self.volume), QtCore.QSignalBlocker(self.mute):
             self.volume.setValue(volume)
             self.mute.setChecked(muted)
         self._refresh()
-
-    def _changed(self) -> None:
-        self._refresh()
-        self.changed.emit(self.volume.value(), self.mute.isChecked())
 
     def _refresh(self) -> None:
         muted = self.mute.isChecked()
@@ -3318,7 +3310,6 @@ class _ClickOutsidePopup(
     """Frameless popup that dismisses without consuming the outside click."""
 
     previewRequested = QtCore.Signal()
-    previewSettingsChanged = QtCore.Signal(int, bool)
 
     def __init__(
         self,
@@ -3369,8 +3360,8 @@ class _ClickOutsidePopup(
         self.preview_label = QtWidgets.QLabel()
         self.preview_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self.preview_controls = _PreviewVolumeControls()
-        self.preview_controls.changed.connect(self.set_preview_levels)
-        self.preview_controls.changed.connect(self.previewSettingsChanged)
+        self.preview_controls.volume.valueChanged.connect(lambda value: self.preview_output.setVolume(value / 100))
+        self.preview_controls.mute.toggled.connect(self.preview_output.setMuted)
         self.preview_btn.clicked.connect(self._preview)
         self.stop_preview_btn.clicked.connect(self._stop_preview)
         row.addWidget(self.preview_btn)
@@ -3379,7 +3370,7 @@ class _ClickOutsidePopup(
         row.addWidget(self.preview_controls)
         layout.insertLayout(max(0, layout.count() - 1), row)
         self.preview_player.playbackStateChanged.connect(self._preview_state_changed)
-        self.set_preview_levels(DEFAULT_PREVIEW_VOLUME, False)
+        self.set_preview_levels(STARTING_VOLUME, False)
         self._preview_state_changed(self.preview_player.playbackState())
 
     def set_preview_levels(self, volume: int, muted: bool) -> None:
@@ -4579,6 +4570,7 @@ class SoundTab(QtWidgets.QWidget):
 
     # Nexus/Forge synchronization signals.
     volume_changed = QtCore.Signal(int)
+    preview_mute_changed = QtCore.Signal(bool)
     sound_state_changed = QtCore.Signal(str)
 
     def __init__(
@@ -4623,7 +4615,7 @@ class SoundTab(QtWidgets.QWidget):
             self,
         )
         self._waveform = SoundWaveform(self)
-        self._recipient_muted = self.project_sound.state.muted
+        self.preview_muted = self._settings.get(PREVIEW_MUTED_KEY, False) is True
 
         self._tab_active = False
 
@@ -4694,7 +4686,6 @@ class SoundTab(QtWidgets.QWidget):
         self._compact_layout = False
         self._init_ui()
         self._waveform.peaksChanged.connect(self.timeline.set_waveform)
-        self._load_preview_levels()
         self._connect_signals()
         self._reload_player_queue()
         self._refresh_ui(refresh_playlist=False, refresh_track=False)
@@ -4737,20 +4728,23 @@ class SoundTab(QtWidgets.QWidget):
     def _restore_sound_controls(self) -> None:
         snapshot = project_sound_snapshot(self.session)
         with QtCore.QSignalBlocker(self.volume):
-            self.volume.setValue(snapshot["volume"])
+            self.volume.setValue(0 if snapshot["muted"] else snapshot["volume"])
         self._last_saved_volume = self.volume.value()
         self.volume_value.setText(f"{self.volume.value()}%")
-        self._recipient_muted = snapshot["muted"]
+        self.player.set_volume(self.volume.value())
+        self.player.set_muted(self.preview_muted)
         self._refresh_mute_control()
 
     def _refresh_mute_control(self) -> None:
-        muted = self._recipient_muted
+        muted = self.preview_muted
+        with QtCore.QSignalBlocker(self.mute_btn):
+            self.mute_btn.setChecked(muted)
         self.mute_btn.setText("\U0001F507" if muted else "\U0001F50A")
         self._set_transport_icon(
             self.mute_btn,
             QtWidgets.QStyle.SP_MediaVolumeMuted if muted else QtWidgets.QStyle.SP_MediaVolume
         )
-        self.mute_btn.setToolTip("Unmute recipient soundtrack" if muted else "Mute recipient soundtrack")
+        self.mute_btn.setToolTip("Unmute preview" if muted else "Mute preview")
         self.mute_btn.setAccessibleName(self.mute_btn.toolTip())
 
     def _set_transport_icon(self, button: QtWidgets.QToolButton, symbol) -> None:
@@ -4799,7 +4793,7 @@ class SoundTab(QtWidgets.QWidget):
                     theme_service
                 )
         self._transport_theme_tokens = getattr(theme_service, "tokens", None)
-        for slider in (self.timeline, self.volume, self.preview_controls.volume):
+        for slider in (self.timeline, self.volume):
             slider.apply_theme_assets(theme_service)
         for button, symbol in (
             (self.prev_btn, QtWidgets.QStyle.SP_MediaSkipBackward),
@@ -5142,21 +5136,13 @@ class SoundTab(QtWidgets.QWidget):
         )
 
         self.mute_btn = QtWidgets.QToolButton()
-
-        self.mute_btn.setText(
-            "\U0001F50A"
-        )
-
-        self.mute_btn.setToolTip(
-            "Mute recipient soundtrack"
-        )
-        self.mute_btn.setAccessibleName("Mute recipient soundtrack")
+        self.mute_btn.setCheckable(True)
 
         self.volume = CleanSlider()
         self.volume.setToolTip(
-            "Starting volume for the recipient."
+            "Soundtrack volume for previews and published letters."
         )
-        self.volume.setAccessibleName("Recipient volume")
+        self.volume.setAccessibleName("Volume")
         self.volume_value = QtWidgets.QLabel()
         self.volume_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.volume_value.setFixedWidth(38)
@@ -5166,11 +5152,6 @@ class SoundTab(QtWidgets.QWidget):
             0,
             100,
         )
-
-        self.volume.setValue(
-            self._load_volume()
-        )
-        self._last_saved_volume = self.volume.value()
 
         self.volume.setFixedWidth(
             120
@@ -5214,15 +5195,13 @@ class SoundTab(QtWidgets.QWidget):
             self.total
         )
 
-        playback_header.addWidget(QtWidgets.QLabel("Recipient volume"))
+        playback_header.addWidget(QtWidgets.QLabel("Volume"))
         playback_header.addWidget(self.volume)
         playback_header.addWidget(self.volume_value)
         playback_header.addWidget(self.mute_btn)
         self.volume_value.setText(f"{self.volume.value()}%")
         self.volume.valueChanged.connect(lambda value: self.volume_value.setText(f"{value}%"))
 
-        self.preview_controls = _PreviewVolumeControls()
-        transport.addWidget(self.preview_controls)
         playback_layout.addLayout(
             transport
         )
@@ -5561,7 +5540,6 @@ class SoundTab(QtWidgets.QWidget):
 
         self.import_btn.clicked.connect(self._open_user_music_for_current_mode)
         self.undo_playlist_btn.clicked.connect(self._undo_playlist_edit)
-        self.preview_controls.changed.connect(self._save_preview_levels)
 
         self.convert_single_btn.clicked.connect(
             self._convert_to_single
@@ -5587,7 +5565,7 @@ class SoundTab(QtWidgets.QWidget):
         )
 
         self.mute_btn.clicked.connect(
-            self._toggle_mute
+            self.set_preview_muted
         )
 
         self.volume.valueChanged.connect(
@@ -5693,58 +5671,24 @@ class SoundTab(QtWidgets.QWidget):
         self.play_btn.style().polish(self.play_btn)
         self.play_btn.update()
 
-    def _load_volume(
-        self,
-    ) -> int:
-        session = peek_project_session(self.project_root)
-        if session is not None:
-            return project_sound_snapshot(session)["volume"]
-        settings = _read_settings(
-            self.project_root
-        )
-
-        try:
-            return max(
-                0,
-                min(
-                    100,
-                    int(
-                        settings.get(
-                            "music_volume",
-                            STARTING_VOLUME,
-                        )
-                    ),
-                ),
-            )
-
-        except (
-            TypeError,
-            ValueError,
-        ):
-            return int(
-                STARTING_VOLUME
-            )
-
     def _save_volume(
         self,
     ) -> None:
-        session = peek_project_session(self.project_root)
-        if session is not None and session.is_restoring:
+        if self.session.is_restoring:
             return
         value = self.volume.value()
         if value == getattr(self, "_last_saved_volume", None):
             return
         try:
             self.project_sound.state.volume = value
-            self.project_sound.persist_state()
-        except (OSError, ValueError):
+            self.project_sound.state.muted = False
+            self._persist_project_sound_state()
+        except (OSError, ValueError, RuntimeError):
             _LOGGER.exception("Could not save soundtrack volume")
             self.project_sound.reload_from_disk()
             self._restore_sound_controls()
             self._show_status("The soundtrack volume could not be saved. Please try again.", persistent=True)
             return
-        self._last_saved_volume = value
-        self._restore_sound_controls()
 
     def _volume_changed(self, _value: int) -> None:
         self._save_volume()
@@ -5752,48 +5696,16 @@ class SoundTab(QtWidgets.QWidget):
         # Notify Nexus so the Forge preview adopts the new volume.
         self.volume_changed.emit(self.volume.value())
 
-    def _toggle_mute(self) -> None:
-        if self.session.is_restoring:
+    def set_preview_muted(self, muted: bool) -> None:
+        if muted == self.preview_muted:
             return
-        muted = not project_sound_snapshot(self.session)["muted"]
-        self.project_sound.state.muted = muted
-        try:
-            self.project_sound.persist_state()
-        except (OSError, ValueError):
-            _LOGGER.exception("Could not save soundtrack mute")
-            self.project_sound.reload_from_disk()
-            self._restore_sound_controls()
-            self._show_status("The soundtrack mute setting could not be saved. Please try again.", persistent=True)
-            return
+        self.preview_muted = muted
         self._restore_sound_controls()
-
-        # Notify Nexus so the Forge preview adopts the mute state.
-        self.sound_state_changed.emit(
-            "muted"
-            if muted
-            else "unmuted"
-        )
-
-    def _load_preview_levels(self) -> None:
         try:
-            volume = int(self._settings.get(PREVIEW_VOLUME_KEY, DEFAULT_PREVIEW_VOLUME))
-        except (TypeError, ValueError, OverflowError):
-            volume = DEFAULT_PREVIEW_VOLUME
-        self._apply_preview_levels(
-            max(0, min(100, volume)), self._settings.get(PREVIEW_MUTED_KEY, False) is True,
-        )
-
-    def _apply_preview_levels(self, volume: int, muted: bool) -> None:
-        self.preview_controls.set_levels(volume, muted)
-        self.player.set_volume(volume)
-        self.player.set_muted(muted)
-
-    def _save_preview_levels(self, volume: int, muted: bool) -> None:
-        self._apply_preview_levels(volume, muted)
-        try:
-            self._settings.update_fields({PREVIEW_VOLUME_KEY: volume, PREVIEW_MUTED_KEY: muted})
+            self._settings.update_fields({PREVIEW_MUTED_KEY: muted})
         except OSError:
             _LOGGER.exception("Could not save preview audio preferences.")
+        self.preview_mute_changed.emit(muted)
 
     def _project_state_changed(self) -> None:
         self._session_sound_signature = (self.session.session_id, project_sound_snapshot(self.session))
@@ -6429,13 +6341,30 @@ class SoundTab(QtWidgets.QWidget):
         context = self._project_context()
         target = self.session.capture_project_target(fields=("sound",))
         chosen: list[str] = []
-        dialog.set_preview_levels(self.preview_controls.volume.value(), self.preview_controls.mute.isChecked())
-        dialog.previewSettingsChanged.connect(self._save_preview_levels)
+        def sync_levels(*_):
+            dialog.set_preview_levels(self.volume.value(), self.preview_muted)
+
+        def save_picker_volume(value):
+            nonlocal target
+
+            def update(_model):
+                nonlocal target
+                self.volume.setValue(value)
+                target = self.session.capture_project_target(fields=("sound",))
+
+            self.session.apply_project_result(target, update)
+            sync_levels()
+
+        sync_levels()
+        dialog.preview_controls.volume.valueChanged.connect(save_picker_volume)
+        dialog.preview_controls.mute.toggled.connect(self.set_preview_muted)
+        self.sound_state_changed.connect(sync_levels)
         dialog.previewRequested.connect(self.player.pause_for_preview)
         dialog.tracksChosen.connect(chosen.extend)
         try:
             dialog.exec()
         finally:
+            self.sound_state_changed.disconnect(sync_levels)
             dialog._stop_preview()
             self.player.resume_after_preview(
                 resume=not self._shutdown and self._tab_active and context == self._project_context()

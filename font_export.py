@@ -792,6 +792,7 @@ def build_embedded_font_payload(
     fonts_dir: Path,
     *,
     reuse_fonts_dir: Path | None = None,
+    message_default_family: str = "",
 ) -> FontExportResult:
     families = extract_font_families(message_html)
     inspections = [inspect_font_family(Path(project_root), family) for family in families]
@@ -810,6 +811,12 @@ def build_embedded_font_payload(
             "in gallery/user/fonts."
         )
         raise FontExportError("\n".join(details), report)
+
+    default = next((item for item in inspections if item.family.casefold() == message_default_family.casefold()), None)
+    if message_default_family and default is None:
+        default = inspect_font_family(Path(project_root), message_default_family)
+        if default.faces:
+            inspections.append(default)
 
     _clean_exported_fonts(Path(fonts_dir))
     aliases: dict[str, str] = {}
@@ -862,8 +869,11 @@ def build_embedded_font_payload(
 
     report = {
         **report,
+        "embedded": tuple(item.family for item in inspections),
         "files": tuple(copied_files),
     }
+    if default is not None and default.family in aliases:
+        css_rules.append(f".text-wall-content{{--font-message-default:'{aliases[default.family]}';}}")
     return FontExportResult(
         html=rewrite_font_families(message_html, aliases),
         css="\n".join(css_rules),

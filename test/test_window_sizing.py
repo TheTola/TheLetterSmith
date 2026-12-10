@@ -473,7 +473,7 @@ class WindowSizingTests(unittest.TestCase):
                                 workspace = window.message_tab.messages_workspace
                                 self.assertTrue(workspace.isVisibleTo(window))
                             controls = ((sound.play_btn, sound.timeline, sound.volume, sound.status,
-                                         sound.preview_controls.volume, sound.preview_controls.mute,
+                                         sound.mute_btn,
                                          *((sound.single_action_btn, sound.create_playlist_btn) if mode == 0
                                            else (sound.add_track_btn, sound.clear_btn)))
                                         if index == 1 else
@@ -837,7 +837,6 @@ class WindowSizingTests(unittest.TestCase):
                 editor.open_find_replace()
                 self.settle()
                 self.assertTrue(available.contains(editor._find_dialog.frameGeometry()))
-                editor._discard_changes = True
                 editor._finish_close()
                 editor.deleteLater()
 
@@ -1235,7 +1234,7 @@ class WindowSizingTests(unittest.TestCase):
                 result = stage_import(path)
                 prepared.append(result)
                 started.set()
-                release.wait(10)
+                release.wait(20)
                 return result
 
             with mock.patch.object(tab.artwork, "stage_import", side_effect=slow_stage), \
@@ -1251,12 +1250,17 @@ class WindowSizingTests(unittest.TestCase):
                     self.assertFalse(window.shutdown())
                     self.assertFalse(window._shutdown_complete)
                     self.assertFalse(tab._shutdown)
-                    with mock.patch("project_lifecycle.QtWidgets.QMessageBox.question",
-                                    return_value=QtWidgets.QMessageBox.Discard):
+                    with mock.patch.object(QtWidgets.QMessageBox, "question") as decision:
                         window.close()
+                        for _ in range(500):
+                            if not window.project_lifecycle.busy:
+                                break
+                            QtTest.QTest.qWait(10)
+                            time.sleep(0.005)
+                        decision.assert_not_called()
                     self.assertTrue(window.isVisible())
                     self.assertTrue(tab._image_import_thread.isRunning())
-                    self.assertFalse(window.project_lifecycle.busy)
+                    self.assertFalse(window.project_lifecycle.busy, window.statusBar().currentMessage())
                 finally:
                     release.set()
                     for _ in range(400):
@@ -1269,11 +1273,15 @@ class WindowSizingTests(unittest.TestCase):
                 self.assertEqual(session.project.get_page(identity), original)
                 self.assertTrue(prepared)
                 self.assertFalse(prepared[0]._directory.exists())
-                with mock.patch("project_lifecycle.QtWidgets.QMessageBox.question",
-                                return_value=QtWidgets.QMessageBox.Discard):
+                with mock.patch.object(QtWidgets.QMessageBox, "question") as decision:
                     window.close()
-                    self.app.processEvents()
-                self.assertTrue(window._shutdown_complete)
+                    for _ in range(500):
+                        if window._shutdown_complete:
+                            break
+                        QtTest.QTest.qWait(10)
+                        time.sleep(0.005)
+                    decision.assert_not_called()
+                self.assertTrue(window._shutdown_complete, window.statusBar().currentMessage())
                 self.assertFalse(window.isVisible())
     def test_prompt_writer_images_launcher_targets_each_page_without_provider_sign_in(self) -> None:
         from project_model import create_project

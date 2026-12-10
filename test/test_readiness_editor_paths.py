@@ -826,18 +826,12 @@ class ReadinessEditorAndProjectPathTests(unittest.TestCase):
                              ["Title", "Music (optional)"])
             panel.shutdown()
 
-    def test_preview_curtains_opens_over_current_cover(self) -> None:
+    def test_curtain_style_is_available_with_cover_and_no_separate_preview(self) -> None:
         from PIL import Image
-        from config import USER_CONTROLS_DIR
-        from Forge_Tab import _CurtainPreview
         from project_session import get_project_session, release_project_session
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            controls = root / USER_CONTROLS_DIR
-            controls.mkdir(parents=True)
-            for side in ("cleft.png", "cright.png"):
-                Image.new("RGBA", (32, 48), "gray").save(controls / side)
             Image.new("RGB", (32, 48), "green").save(root / "current.png")
             tab = ForgeTab(root)
             try:
@@ -845,19 +839,10 @@ class ReadinessEditorAndProjectPathTests(unittest.TestCase):
                 session.project.update_artwork(session.project.pages[0]["id"], {"asset": "current.png"})
                 tab.curtain_styles.set_style("complementary_light")
                 self.assertFalse(tab.refresh_readiness().can_preview)
-                self.assertTrue(tab.curtain_preview_btn.isEnabled())
-                tab.curtain_preview_btn.click()
-                preview = None
-                for _ in range(160):
-                    QtTest.QTest.qWait(20)
-                    preview = tab.findChild(_CurtainPreview)
-                    if preview is not None and preview.progress == 1:
-                        break
-                self.assertIsNotNone(preview)
-                self.assertEqual(preview.progress, 1)
-                self.assertIn("Complementary Light", preview.window().windowTitle())
-                self.assertEqual(preview.cover.pixelColor(10, 10), QtGui.QColor("green"))
-                preview.window().close()
+                self.assertTrue(tab.curtain_style_selector.isEnabled())
+                self.assertEqual(tab.curtain_styles.current_style, "complementary_light")
+                self.assertFalse(any(button.accessibleName() == "Preview Curtains"
+                                     for button in tab.preview_format_panel.findChildren(QtWidgets.QToolButton)))
             finally:
                 tab.shutdown()
                 tab.close()
@@ -2215,8 +2200,10 @@ class ReadinessEditorAndProjectPathTests(unittest.TestCase):
             self.assertIn("@font-face", styles)
             self.assertIn("LetterSmithFont1", styles)
             self.assertIn("font-family:'LetterSmithFont1', 'Arcane'", index)
-            self.assertEqual(state["font_export"]["embedded"], ["Arcane"])
-            self.assertEqual(len(exported_files), 1)
+            from font_export import inspect_font_family
+            default_faces = inspect_font_family(root, "Papyrus").faces
+            self.assertEqual(state["font_export"]["embedded"], ["Arcane", "Papyrus"] if default_faces else ["Arcane"])
+            self.assertEqual(len(exported_files), 1 + len(default_faces))
             exported_font = play_dir / "gallery/fonts" / exported_files[0]
             self.assertTrue(exported_font.is_file())
             exported_font.write_bytes(b"X" * exported_font.stat().st_size)

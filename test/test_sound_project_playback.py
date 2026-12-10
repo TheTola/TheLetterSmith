@@ -83,7 +83,7 @@ class SoundProjectPlaybackTests(unittest.TestCase):
             self._playlist()
         tab = SoundTab(self.root)
         self.tabs.append(tab)
-        tab.preview_controls.mute.setChecked(True)
+        tab.set_preview_muted(True)
         return tab
 
     def _assert_sources_unchanged(self) -> None:
@@ -378,13 +378,13 @@ class SoundProjectPlaybackTests(unittest.TestCase):
     def test_space_activates_focused_buttons_and_only_transports_focused_playlist(self) -> None:
         tab = self._tab()
         self._show_tab(tab)
-        tab.preview_controls.mute.setChecked(False)
+        tab.set_preview_muted(False)
         with mock.patch.object(tab.player, "play") as play:
             tab.mute_btn.setFocus()
             self.app.processEvents()
             QtTest.QTest.keyClick(tab.mute_btn, QtCore.Qt.Key_Space)
-            self.assertTrue(tab.project_sound.state.muted)
-            self.assertFalse(tab.player.is_muted())
+            self.assertFalse(tab.project_sound.state.muted)
+            self.assertTrue(tab.player.is_muted())
             play.assert_not_called()
 
             with mock.patch.object(tab, "_open_music_selector") as selector:
@@ -399,7 +399,7 @@ class SoundProjectPlaybackTests(unittest.TestCase):
             QtTest.QTest.keyClick(tab.playlist_list, QtCore.Qt.Key_Space)
             play.assert_called_once_with()
 
-    def test_keyboard_volume_and_project_mute_persist_without_changing_saved_level(self) -> None:
+    def test_keyboard_volume_is_shared_and_mute_stays_local(self) -> None:
         tab = self._tab()
         self._show_tab(tab)
         tab.volume.setValue(25)
@@ -412,23 +412,20 @@ class SoundProjectPlaybackTests(unittest.TestCase):
         self.assertEqual(settings["music_volume"], tab.volume.value())
         self.assertEqual(settings["starting_volume"], tab.volume.value())
         self.assertEqual(changes.count(), 1)
-        tab.preview_controls.mute.setChecked(False)
-        settings = json.loads((self.root / "settings.json").read_text(encoding="utf-8"))
+        self.assertAlmostEqual(tab.player._volume, tab.volume.value() / 100)
+        sound = tab.session.project.to_dict()["sound"]
         tab.mute_btn.click()
         self.assertFalse(tab.player.is_muted())
-        self.assertEqual(json.loads((self.root / "settings.json").read_text(encoding="utf-8")),
-                         {**settings, "music_muted": True})
-        self.assertEqual(tab.session.project.to_dict()["sound"]["volume"], settings["music_volume"])
-        self.assertTrue(tab.session.project.to_dict()["sound"]["muted"])
-        tab.preview_controls.volume.setValue(64)
-        tab.preview_controls.mute.setChecked(True)
+        self.assertEqual(tab.session.project.to_dict()["sound"], sound)
+        tab.volume.setValue(64)
+        tab.mute_btn.click()
         self.assertAlmostEqual(tab.player._volume, .64)
         self.assertTrue(tab.player.is_muted())
-        self.assertEqual(tab.session.project.to_dict()["sound"]["volume"], settings["music_volume"])
+        self.assertEqual(tab.session.project.to_dict()["sound"], {**sound, "volume": 64})
         tab.shutdown()
         reopened = SoundTab(self.root)
         self.tabs.append(reopened)
-        self.assertEqual(reopened.volume.value(), settings["music_volume"])
+        self.assertEqual(reopened.volume.value(), 64)
         self.assertAlmostEqual(reopened.player._volume, .64)
         self.assertTrue(reopened.player.is_muted())
         self.assertFalse(reopened.player.is_playing())
@@ -463,12 +460,12 @@ class SoundProjectPlaybackTests(unittest.TestCase):
             queue.assert_not_called()
         self.assertEqual(tab.session.project.pages, before)
         self.assertEqual(tab.session.project.to_dict()["sound"]["volume"], 41)
-        self.assertTrue(tab.session.project.to_dict()["sound"]["muted"])
+        self.assertFalse(tab.session.project.to_dict()["sound"]["muted"])
 
     def test_mute_adopts_queued_canonical_volume_before_event_delivery(self) -> None:
         tab = self._tab()
         tab.volume.setValue(20)
-        expected_muted = not tab.project_sound.state.muted
+        expected_muted = not tab.preview_muted
         worker = threading.Thread(target=lambda: tab.session.project.update_project_data("sound", {"volume": 73}))
         worker.start()
         worker.join(2)
@@ -478,9 +475,9 @@ class SoundProjectPlaybackTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(tab.session.project.to_dict()["sound"]["volume"], 73)
         self.assertEqual(tab.volume.value(), 73)
-        self.assertAlmostEqual(tab.player._volume, 0.35)
-        self.assertTrue(tab.player.is_muted())
-        self.assertEqual(tab.session.project.to_dict()["sound"]["muted"], expected_muted)
+        self.assertAlmostEqual(tab.player._volume, 0.73)
+        self.assertEqual(tab.player.is_muted(), expected_muted)
+        self.assertFalse(tab.session.project.to_dict()["sound"]["muted"])
 
     def test_late_import_after_sound_edit_then_revert_stays_in_archive(self) -> None:
         tab = self._tab()
@@ -511,7 +508,6 @@ class SoundProjectPlaybackTests(unittest.TestCase):
         from saved_letters import SavedLetterRestorer
         tab = self._tab()
         tab.volume.setValue(34)
-        tab.mute_btn.click()
         tab.project_sound.reorder_playlist(["synthetic-1", "synthetic-0"])
         saved = tab.session.save(sync_workspace=False)
         tab.session.replace(create_project(["letter", "letter"]), asset_root=self.root)
@@ -524,7 +520,7 @@ class SoundProjectPlaybackTests(unittest.TestCase):
         self.assertEqual(tab.project_sound.ordered_ids(), ["synthetic-1", "synthetic-0"])
         self.assertEqual(tab.volume.value(), 34)
         self.assertTrue(tab.player.is_muted())
-        self.assertTrue(tab.project_sound.state.muted)
+        self.assertFalse(tab.project_sound.state.muted)
         self.assertFalse(tab.player.is_playing())
         self._assert_sources_unchanged()
 

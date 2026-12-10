@@ -8,9 +8,10 @@ from pathlib import Path, PurePosixPath
 import re
 from types import MappingProxyType
 from typing import Mapping
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, ref
 
 from PySide6 import QtCore, QtGui, QtWidgets
+from shiboken6 import isValid
 
 from settings_store import SettingsStore
 from project_paths import application_paths
@@ -462,15 +463,15 @@ def minimum_button_text_size(button: QtWidgets.QAbstractButton) -> QtCore.QSize:
     """Return the smallest size that can display the button's full label."""
     if not isinstance(button, QtWidgets.QAbstractButton):
         raise TypeError("Button text can only be measured on button widgets.")
-    text = button.text()
-    if not text:
+    labels = tuple(filter(None, (button.text(), *getattr(button, "_button_labels", ()))))
+    if not labels:
         return QtCore.QSize()
 
     metrics = button.fontMetrics()
-    lines = text.splitlines() or [text]
-    text_width = max(metrics.horizontalAdvance(line) for line in lines)
-    text_height = metrics.height() * max(1, len(lines))
-    icon_size = button.iconSize() if not button.icon().isNull() else QtCore.QSize()
+    lines = [label.splitlines() or [label] for label in labels]
+    text_width = max(metrics.horizontalAdvance(line) for label in lines for line in label)
+    text_height = metrics.height() * max(map(len, lines))
+    icon_size = button.iconSize() if not button.icon().isNull() else QtCore.QSize(0, 0)
     icon_spacing = 4 if icon_size.width() else 0
     content_size = QtCore.QSize(
         text_width + icon_size.width() + icon_spacing,
@@ -479,7 +480,7 @@ def minimum_button_text_size(button: QtWidgets.QAbstractButton) -> QtCore.QSize:
 
     option = QtWidgets.QStyleOptionButton()
     option.initFrom(button)
-    option.text = text
+    option.text = max(labels, key=metrics.horizontalAdvance)
     option.icon = button.icon()
     option.iconSize = icon_size
     if isinstance(button, QtWidgets.QCheckBox):
@@ -511,12 +512,59 @@ def minimum_button_text_size(button: QtWidgets.QAbstractButton) -> QtCore.QSize:
     )
 
 
-def ensure_button_text_fits(button: QtWidgets.QAbstractButton) -> QtCore.QSize:
-    """Grow a text button when its current constraints would clip its label."""
-    required = minimum_button_text_size(button)
-    if required.isEmpty():
-        return required
+def reserve_button_labels(button: QtWidgets.QAbstractButton, *labels: str) -> None:
+    """Reserve space for predictable label changes during layout."""
+    button._button_labels = labels
+    ensure_button_text_fits(button)
 
+
+def group_button_sizes(*buttons: QtWidgets.QAbstractButton) -> None:
+    """Use one text size for related controls, even across layout containers."""
+    group = tuple(ref(button) for button in buttons)
+    for button in buttons:
+        button._button_size_group = group
+    if buttons:
+        ensure_button_text_fits(buttons[0])
+
+
+def _button_size_peers(button: QtWidgets.QAbstractButton) -> tuple:
+    group = getattr(button, "_button_size_group", None)
+    if group is not None:
+        return tuple(peer for member in group if (peer := member()) is not None and isValid(peer))
+    parent = button.parentWidget()
+    tier = button.property(BUTTON_TIER_PROPERTY)
+    if not tier or parent is None:
+        return (button,)
+    return tuple(peer for peer in parent.children() if isinstance(peer, QtWidgets.QAbstractButton)
+                 and peer.property(BUTTON_TIER_PROPERTY) == tier
+                 and peer.property(BUTTON_FULL_TIER_GEOMETRY_PROPERTY) == button.property(BUTTON_FULL_TIER_GEOMETRY_PROPERTY)
+                 and peer.property(BUTTON_GEOMETRY_SCALE_PROPERTY) == button.property(BUTTON_GEOMETRY_SCALE_PROPERTY)
+                 and not getattr(peer, "_button_size_group", None)
+                 and (peer.text() or getattr(peer, "_button_labels", ()))) or (button,)
+
+
+def shared_button_text_size(*buttons: QtWidgets.QAbstractButton) -> QtCore.QSize:
+    size = QtCore.QSize()
+    for button in buttons:
+        size = size.expandedTo(minimum_button_text_size(button))
+    return size
+
+
+def ensure_button_text_fits(button: QtWidgets.QAbstractButton) -> QtCore.QSize:
+    """Apply the longest label's minimum while letting layouts allocate extra space."""
+    peers = _button_size_peers(button) if (button.text() or getattr(button, "_button_labels", ())
+                                         or getattr(button, "_button_size_group", None)) else (button,)
+    required = shared_button_text_size(*peers)
+    if not required.isEmpty():
+        for peer in peers:
+            _grow_button(peer, required)
+    return required
+
+
+def _grow_button(button: QtWidgets.QAbstractButton, required: QtCore.QSize) -> None:
+    if (button.minimumWidth() >= required.width() and button.minimumHeight() >= required.height()
+            and button.width() >= required.width() and button.height() >= required.height()):
+        return
     fixed_width = button.minimumWidth() == button.maximumWidth()
     fixed_height = button.minimumHeight() == button.maximumHeight()
     if required.width() > button.minimumWidth():
@@ -535,7 +583,6 @@ def ensure_button_text_fits(button: QtWidgets.QAbstractButton) -> QtCore.QSize:
             max(button.height(), required.height()),
         )
     button.updateGeometry()
-    return required
 
 
 class _ButtonTextFitGuard(QtCore.QObject):
@@ -588,7 +635,7 @@ class _ButtonTextFitGuard(QtCore.QObject):
         if (
             event.type() in self._EVENT_TYPES
             and isinstance(watched, QtWidgets.QAbstractButton)
-            and watched.text()
+            and (watched.text() or getattr(watched, "_button_labels", ()))
             and watched not in self._fitting
         ):
             signature = self._signature(watched)
@@ -597,12 +644,14 @@ class _ButtonTextFitGuard(QtCore.QObject):
                 QtCore.QEvent.Type.Paint,
             }
             if force_refit or self._signatures.get(watched) != signature:
-                self._fitting.add(watched)
+                peers = _button_size_peers(watched)
+                added = set(peers) - self._fitting
+                self._fitting.update(added)
                 try:
                     ensure_button_text_fits(watched)
                     self._signatures[watched] = self._signature(watched)
                 finally:
-                    self._fitting.discard(watched)
+                    self._fitting.difference_update(added)
         return super().eventFilter(watched, event)
 
 
@@ -2498,6 +2547,9 @@ __all__ = [
     "button_geometry_size",
     "apply_tab_heading_style",
     "ensure_button_text_fits",
+    "group_button_sizes",
+    "reserve_button_labels",
+    "shared_button_text_size",
     "install_button_text_guard",
     "minimum_button_text_size",
     "normalize_theme_id",

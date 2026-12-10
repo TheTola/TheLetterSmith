@@ -767,9 +767,10 @@ class SavedProjectUiTests(unittest.TestCase):
             return QtWidgets.QDialog.Accepted
 
         with mock.patch.object(SavedVersionsDialog, "exec", new=choose), mock.patch.object(
-                QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Discard):
+                QtWidgets.QMessageBox, "question") as decision:
             self.ui.compare_button.click()
             self.wait(lambda: "Letter A" in self.session.project.pages[1]["message"]["html"] and not self.forge._busy)
+            decision.assert_not_called()
         self.assertEqual(self.session.project.project_id, entry.project_id)
 
         self.forge.show_stock_letters()
@@ -778,9 +779,10 @@ class SavedProjectUiTests(unittest.TestCase):
         self.forge._select_saved_letter(stock)
         self.assertTrue(self.ui.template_button.isEnabled())
         source = self.service.read_saved_project(stock).project.to_dict()
-        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Discard):
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as decision:
             self.ui.template_button.click()
             self.wait(lambda: self.session.project.project_id != entry.project_id and not self.forge._busy)
+            decision.assert_not_called()
         draft = self.session.project.to_dict()
         self.assertFalse(draft["metadata"].get("recipient_name"))
         self.assertFalse(draft["metadata"].get("recipient_title"))
@@ -788,6 +790,19 @@ class SavedProjectUiTests(unittest.TestCase):
         self.assertEqual([bool(page["artwork"]["asset"]) for page in draft["pages"]],
                          [bool(page["artwork"]["asset"]) for page in source["pages"]])
         self.assertEqual(len(draft["sound"]["tracks"]), len(source["sound"]["tracks"]))
+
+    def test_open_current_library_entry_uses_the_new_autosave(self):
+        directory, initial = self.service.save_editable()
+        entry = self.forge.catalog._entry(directory)
+        self.session.project.rename_page(self.ids[0], "Newest cover")
+        origin = self.session.session_id
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as decision:
+            self.assertTrue(self.window.project_lifecycle.open_saved(entry))
+            self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
+            decision.assert_not_called()
+        self.assertNotEqual(self.session.session_id, origin)
+        self.assertEqual(self.session.project.get_page(self.ids[0])["name"], "Newest cover")
+        self.assertNotEqual(self.forge.catalog._entry(directory).storage_revision, initial.revision)
 
     def test_finished_preview_switches_device_controls_and_keeps_the_page(self):
         from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -815,7 +830,8 @@ class SavedProjectUiTests(unittest.TestCase):
         selector.setCurrentIndex(selector.findText("Phone"))
         self.wait(lambda: run("!!document.querySelector('.phone-viewer') && "
                               "!document.getElementById('phone-start-controls').hidden && "
-                              "document.getElementById('next').parentElement.id === 'phone-navigation'"))
+                              "document.getElementById('next').parentElement.id === 'slideshow' && "
+                              "document.getElementById('volume-control').parentElement.id === 'slideshow'"))
         self.assertEqual(view.url().toLocalFile(), index)
         self.assertEqual(run("window.LetterSmithViewer.currentPageId()"), page_id)
         phone_url = view.url()
@@ -849,6 +865,21 @@ class SavedProjectUiTests(unittest.TestCase):
         finally:
             native_view.close()
             native_view.deleteLater()
+
+        sound = self.window.sound_tab
+        sound.set_preview_muted(False)
+        sound.volume.setValue(23)
+        self.wait(lambda: run("document.getElementById('volume-slider')?.value") == "23")
+        run("const slider = document.getElementById('volume-slider'); slider.value = '80'; "
+            "slider.dispatchEvent(new Event('input', {bubbles:true}));")
+        self.wait(lambda: self.session.project.to_dict()["sound"]["volume"] == 80)
+        authored_sound = self.session.project.to_dict()["sound"]
+        run("document.getElementById('mute-button').click()")
+        self.wait(lambda: sound.preview_muted)
+        self.assertEqual(self.session.project.to_dict()["sound"], authored_sound)
+        run("document.getElementById('mute-button').click()")
+        self.wait(lambda: not sound.preview_muted)
+        self.assertEqual(sound.volume.value(), 80)
 
     def test_last_keystrokes_detached_prompt_save_open_and_saved_preview(self):
         self.assertTrue(self.window.open_message_page(self.ids[1]))

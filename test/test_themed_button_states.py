@@ -1009,6 +1009,8 @@ class ThemedButtonStateTests(unittest.TestCase):
             forge.readiness_summary.property("githubSignInWarning")
         )
         self.assertEqual(forge.readiness_btn.text(), "Sign in to publish")
+        self.assertEqual(forge.readiness_btn.width(), forge.github_account_btn.width())
+        self.assertEqual(forge.readiness_btn.width(), forge.export_btn.width())
         self.assertEqual(
             forge.readiness_btn.accessibleName(),
             "Sign in to GitHub to publish",
@@ -1091,10 +1093,9 @@ class ThemedButtonStateTests(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(forge.github_account_btn.text(), "Sign in")
             self.assertFalse(forge.github_account_btn.has_artwork)
-            self.assertEqual(
-                forge.github_account_btn.size(),
-                QtCore.QSize(118, 40),
-            )
+            self.assertEqual(forge.github_account_btn.size(), forge.readiness_btn.size())
+            self.assertEqual(forge.github_account_btn.size(), forge.export_btn.size())
+            self.assertGreaterEqual(forge.github_account_btn.width(), 118)
             self.assertEqual(
                 forge.unpublish_btn.size(),
                 QtCore.QSize(118, 40),
@@ -1189,15 +1190,9 @@ class ThemedButtonStateTests(unittest.TestCase):
         }
         forge._sync_long_action_button_aspect_ratios()
 
-        base_width = min(
-            layout_widths[button] / forge._long_action_width_scales[button]
-            for button in layout_widths
-        )
+        base_width = min(layout_widths.values())
         for button in layout_widths:
-            expected_width = round(
-                base_width * forge._long_action_width_scales[button]
-            )
-            self.assertAlmostEqual(button.width(), expected_width, delta=1)
+            self.assertAlmostEqual(button.width(), base_width, delta=1)
             self.assertEqual(
                 button.height(),
                 round((button.width() - 4) / 3) + 4,
@@ -1205,10 +1200,6 @@ class ThemedButtonStateTests(unittest.TestCase):
             self.assertTrue(button._artwork_stretch)
         self.assertAlmostEqual(forge.preview_btn.width(), forge.publish_btn.width(), delta=1)
         self.assertEqual(forge.preview_btn.height(), forge.publish_btn.height())
-        self.assertLess(
-            forge.open_published_btn.width(),
-            forge.preview_btn.width(),
-        )
 
         enabled_sizes = {
             button: button.size()

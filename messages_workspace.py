@@ -14,9 +14,10 @@ from letter_page import LETTER_PAGE_PRESET_LABELS, normalized_letter_page_settin
 from message_document_import import message_resources, stage_import_html
 from message_format import message_plain_text
 from message_history import list_revisions, read_revision, record_draft
-from message_html import sanitize_message_html
-from message_page_tools import recipient_name_edits, replace_text_ranges
+from message_html import extract_lettersmith_style_state, sanitize_message_html
+from message_page_tools import replace_text_ranges
 from project_paths import application_paths
+from ui_constants import PREVIEW_MODES
 from ui_dialogs import LetterSmithConfirmationDialog, LetterSmithDialog
 
 
@@ -193,7 +194,6 @@ class MessagesWorkspace(QtWidgets.QWidget):
         self._last_letter = None
         self._seen_session = session.session_id
         self._views = {}
-        self._recipient_change = None
         self._pending_drafts = {}
         self._committing = False
         self._refreshing = False
@@ -235,13 +235,16 @@ class MessagesWorkspace(QtWidgets.QWidget):
         self.selector.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.selector.setMinimumContentsLength(18)
         self.selector.setMaximumWidth(320)
+        self.page_caption = QtWidgets.QLabel("Letter Page")
+        self.page_caption.setProperty("themeRole", "mutedText")
+        self.page_caption.setBuddy(self.selector)
+        header.addWidget(self.page_caption)
         header.addWidget(self.selector)
         header.addStretch(1)
         self.preview_device = QtWidgets.QComboBox(self)
         self.preview_device.setAccessibleName("Preview device")
-        self.preview_device.addItem("Page View", None)
-        self.preview_device.addItem("Phone View", (390, 844))
-        self.preview_device.addItem("Desktop View", (1440, 900))
+        for label, mode in PREVIEW_MODES:
+            self.preview_device.addItem(label, mode)
         header.addWidget(self.preview_device)
         self.preview_toggle = QtWidgets.QPushButton("Preview")
         self.preview_toggle.setCheckable(True)
@@ -266,8 +269,6 @@ class MessagesWorkspace(QtWidgets.QWidget):
         self.recover_button = QtWidgets.QPushButton("Discard draft and reload")
         self.recover_button.clicked.connect(self.discard_draft)
         self.recover_button.hide()
-        self.update_name_button = QtWidgets.QPushButton("Update Name in Messages")
-        self.update_name_button.clicked.connect(self.update_name)
         self.copy_style_button = QtWidgets.QToolButton()
         self.copy_style_button.setText("Copy Style From")
         self.copy_style_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
@@ -278,7 +279,7 @@ class MessagesWorkspace(QtWidgets.QWidget):
         self.proofread_letter_button.clicked.connect(self.proofread_letter)
         self.history_button = QtWidgets.QPushButton("Draft History")
         self.history_button.clicked.connect(self.open_draft_history)
-        for widget in (self.save_button, self.recover_button, self.update_name_button,
+        for widget in (self.save_button, self.recover_button,
                        self.copy_style_button, self.proofread_letter_button, self.history_button):
             actions.addWidget(widget)
         actions.addStretch(1)
@@ -306,6 +307,10 @@ class MessagesWorkspace(QtWidgets.QWidget):
         self.preview_panel = QtWidgets.QWidget()
         preview_layout = QtWidgets.QVBoxLayout(self.preview_panel)
         preview_layout.setContentsMargins(0, 0, 0, 0)
+        self.preview_heading = QtWidgets.QLabel("Preview Letter")
+        self.preview_heading.setTextFormat(QtCore.Qt.PlainText)
+        self.preview_heading.setWordWrap(True)
+        preview_layout.addWidget(self.preview_heading)
         self.preview_note = QtWidgets.QLabel()
         self.preview_note.setWordWrap(True)
         preview_layout.addWidget(self.preview_note)
@@ -325,6 +330,7 @@ class MessagesWorkspace(QtWidgets.QWidget):
             self.preview_device.currentIndexChanged.connect(
                 lambda _: self.shared_preview.set_device(self.preview_device.currentData())
             )
+            self.shared_preview.set_device(self.preview_device.currentData())
         else:
             self.preview_device.hide()
         self.zoom = QtWidgets.QSlider(QtCore.Qt.Horizontal)
@@ -401,8 +407,6 @@ class MessagesWorkspace(QtWidgets.QWidget):
                     return
                 self._last_letter = None
                 self._views.clear()
-                self._recipient_change = None
-                self.update_name_button.setToolTip("")
                 self._pending_drafts.clear()
             ids = [page["id"] for _, page in letters]
             preferred = requested if requested is not None else self.session.selected_page_id
@@ -441,6 +445,7 @@ class MessagesWorkspace(QtWidgets.QWidget):
             self.splitter.setVisible(has_letter)
             self.actions.setVisible(has_letter)
             self.selector.setEnabled(has_letter)
+            self.page_caption.setText("Letter Pages" if len(letters) > 1 else "Letter Page")
             self.preview_device.setEnabled(has_letter)
             self.copy_style_button.setEnabled(len(letters) > 1)
             self.style_panel.setVisible(has_letter)
@@ -458,6 +463,10 @@ class MessagesWorkspace(QtWidgets.QWidget):
                 self._show_recovery_notice()
                 return
             index, page = next((i, p) for i, p in letters if p["id"] == selected)
+            preview_name = f"Preview {page['name'].strip() or 'Letter'}"
+            if len(letters) > 1:
+                preview_name += f" · Pg. {index}"
+            self.preview_heading.setText(preview_name)
             label = self._label(index, page)
             self.heading.setText(label)
             self._last_letter = selected
@@ -548,11 +557,12 @@ class MessagesWorkspace(QtWidgets.QWidget):
     def tool_parent(self):
         return self.editor.window() if self.editor is not None and self.editor.isVisible() else self
 
-    def _review_page(self, index, page):
+    def _review_page(self, index, page, *, inactive=False):
         page_id = page["id"]
-        target = self.session.capture_target(page_id, fields=("type", "message", "$order"), include_shared=False)
+        field = "recovery" if inactive else "message"
+        target = self.session.capture_target(page_id, fields=("type", field, "$order"), include_shared=False)
         document = QtGui.QTextDocument()
-        message = self.session.project.get_message(page_id)
+        message = page["recovery"]["inactive_message"] if inactive else self.session.project.get_message(page_id)
         document.setHtml(sanitize_message_html(message["html"]))
         return _ReviewPage(target, message, f"Page {index} · {page['name'] or 'Letter'}", document.toPlainText())
 
@@ -569,10 +579,10 @@ class MessagesWorkspace(QtWidgets.QWidget):
         return Editor(sanitize_message_html(page.document["html"]), parent=self, embedded=True,
                       save_callback=lambda _: True, resource_roots=self._resource_roots(),
                       missing_resources=self._missing_resources(),
-                      display_settings=self._display_settings(page.target.page_id),
+                      display_settings=self._display_settings(page.target.page_id, document=page.document),
                       paper_colors=page.document.get("settings", {}).get("editor_paper_colors"))
 
-    def _apply_reviewed_documents(self, pages, documents, notice):
+    def _apply_reviewed_documents(self, pages, documents, notice, *, inactive=()):
         if not self.save():
             return False
 
@@ -580,7 +590,10 @@ class MessagesWorkspace(QtWidgets.QWidget):
             if any(not self.session.target_is_current(page.target) for page in pages):
                 raise ValueError("Letter pages changed. Open the review again before applying changes.")
             for page_id, document in documents.items():
-                model.update_message(page_id, document)
+                if page_id in inactive:
+                    model.update_page_recovery(page_id, {"inactive_message": document})
+                else:
+                    model.update_message(page_id, document)
 
         self._committing = True
         try:
@@ -668,58 +681,32 @@ class MessagesWorkspace(QtWidgets.QWidget):
         dialog.exec()
         dialog.deleteLater()
 
-    def remember_recipient_change(self, previous, new):
-        if self._recipient_change and self._recipient_change[1] == previous:
-            previous = self._recipient_change[0]
-        self._recipient_change = (previous, new) if previous and previous != new else None
-        tooltip = f"Change {previous} to {new} on every Letter page." if self._recipient_change else ""
-        self.update_name_button.setToolTip(tooltip)
+    def sync_recipient(self, name):
+        self.session.synchronize_workspace()
         if self.editor is not None:
-            self.editor.recipient_name = new
-
-    def update_name(self):
-        pages = self.review_pages()
-        if not pages:
-            return
-        if self._recipient_change:
-            self._rewrite_recipient(pages, *self._recipient_change)
-            return
-        dialog = LetterSmithDialog(self.tool_parent(), title="Update Name in Messages")
-        form = QtWidgets.QFormLayout()
-        old_name = QtWidgets.QLineEdit()
-        new_name = QtWidgets.QLineEdit(self.owner.name_input.text().strip())
-        form.addRow("Previous recipient name", old_name)
-        form.addRow("New recipient name", new_name)
-        dialog.content_layout.addLayout(form)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
-        update = buttons.addButton("Update Name", QtWidgets.QDialogButtonBox.AcceptRole)
-
-        def check_names():
-            before, after = old_name.text().split(), new_name.text().split()
-            update.setEnabled(bool(before and after and before != after))
-
-        old_name.textChanged.connect(check_names)
-        new_name.textChanged.connect(check_names)
-        check_names()
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        dialog.content_layout.addWidget(buttons)
-        old_name.setFocus()
-        old_name.selectAll()
-        if dialog.exec() == QtWidgets.QDialog.Accepted:
-            self._rewrite_recipient(pages, old_name.text(), new_name.text())
-        dialog.deleteLater()
-
-    def _rewrite_recipient(self, pages, previous, new):
-        edits = {page.target.page_id: recipient_name_edits(page.text, previous, new) for page in pages}
-        changed = sum(bool(changes) for changes in edits.values())
-        if not changed:
-            self.notice.setText("The previous name was not found in the Letter pages.")
-            return
-        scope = "1 Letter page" if changed == 1 else f"{changed} Letter pages"
-        if self.apply_text_edits(pages, edits, f"Recipient name updated on {scope}."):
-            self._recipient_change = None
-            self.update_name_button.setToolTip("")
+            self.editor.recipient_name = name
+        pages, documents, inactive = [], {}, set()
+        for index, data in enumerate(self.session.project.pages, 1):
+            retained = data["message"] is None
+            message = data["recovery"].get("inactive_message") if retained else data["message"]
+            if not isinstance(message, dict) or not isinstance(message.get("html"), str):
+                continue
+            state = extract_lettersmith_style_state(message["html"]) or {}
+            blocks = state.get("blocks", [])
+            if not isinstance(blocks, list) or not any(isinstance(block, dict) and block.get("recipients") for block in blocks):
+                continue
+            page = self._review_page(index, data, inactive=retained)
+            detached = self._detached_editor(page)
+            try:
+                if detached.named_styles.update_salutation_recipient(name):
+                    pages.append(page)
+                    documents[data["id"]] = self._with_html(page.document, detached._prepared_html())
+                    if retained:
+                        inactive.add(data["id"])
+            finally:
+                detached.dispose_document()
+                detached.deleteLater()
+        return not pages or self._apply_reviewed_documents(pages, documents, "Salutations updated.", inactive=inactive)
 
     def populate_style_sources(self):
         self.copy_style_menu.clear()
@@ -1005,12 +992,13 @@ class MessagesWorkspace(QtWidgets.QWidget):
         self._preview_contrast = ratio
         self.readability_changed.emit()
 
-    def _display_settings(self, page_id=None):
+    def _display_settings(self, page_id=None, *, document=None):
         page_id = page_id or self.page_id
         if page_id is None:
             return {}
-        return {**self.session.project.resolve_settings(page_id),
-                **self.session.project.get_message(page_id).get("settings", {})}
+        if document is None:
+            document = self.session.project.get_message(page_id) or {}
+        return {**self.session.project.resolve_settings(page_id), **document.get("settings", {})}
 
     def edit_layout(self):
         if not self.page_id or not self.save():
@@ -1270,13 +1258,6 @@ class MessagesWorkspace(QtWidgets.QWidget):
             self.preview_note.setText("Choose background artwork in Images.")
             return
         if self.shared_preview is not None:
-            geometry = page.get("resolved_layout") or {}
-            canvas = (geometry.get("artwork") or geometry.get("message") or {}).get("canvas")
-            if canvas:
-                self.shared_preview.set_page_aspect(canvas["width"], canvas["height"])
-            else:
-                size = QtGui.QImageReader(str(background)).size()
-                self.shared_preview.set_page_aspect(size.width(), size.height())
             self.preview_scroll.hide()
             self.shared_preview.show()
             self.shared_preview.request(page["id"])

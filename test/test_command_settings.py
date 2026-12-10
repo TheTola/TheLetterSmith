@@ -180,11 +180,13 @@ class CommandSettingsUiTests(unittest.TestCase):
         QtTest.QTest.keyClicks(editor, " Last prompt")
         return editor.toPlainText()
 
-    def new_project(self, choice, kinds=CLASSIC_PAGE_TYPES):
+    def new_project(self, kinds=CLASSIC_PAGE_TYPES):
         with mock.patch.object(NewProjectDialog, "exec", return_value=QtWidgets.QDialog.Accepted), \
              mock.patch.object(NewProjectDialog, "page_types", return_value=kinds), \
-             mock.patch.object(QtWidgets.QMessageBox, "question", return_value=choice):
-            return self.window.project_lifecycle.new_project()
+             mock.patch.object(QtWidgets.QMessageBox, "question") as decision:
+            result = self.window.project_lifecycle.new_project()
+            decision.assert_not_called()
+            return result
 
     def command_ready(self):
         self.window.tabbar.setCurrentIndex(4)
@@ -360,13 +362,14 @@ class CommandSettingsUiTests(unittest.TestCase):
         for action in (bar.new_project_action, bar.save_project_action, bar.open_project_action, bar.exit_action):
             self.assertIn(action, self.window.actions())
 
-    def test_cancel_dialog_and_exit_leave_editors_and_session_usable(self):
+    def test_cancel_new_and_failed_quit_leave_editors_and_session_usable(self):
         exact = self.edits()
         token = self.session.session_id
         with mock.patch.object(NewProjectDialog, "exec", return_value=QtWidgets.QDialog.Rejected):
             self.assertFalse(self.window.project_lifecycle.new_project())
-        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Cancel):
+        with mock.patch.object(self.service, "commit_editable_save", side_effect=OSError("disk full")):
             self.window.close()
+            self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
         self.assertTrue(self.window.isVisible())
         self.assertFalse(self.window._shutdown_complete)
         self.assertFalse(self.window.image_tab._shutdown)
@@ -379,9 +382,11 @@ class CommandSettingsUiTests(unittest.TestCase):
         from Main import connect_shutdown_handler
         connect_shutdown_handler(self.app, self.window)
         try:
-            with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Cancel) as decision:
+            with (mock.patch.object(self.service, "commit_editable_save", side_effect=OSError("disk full")),
+                  mock.patch.object(QtWidgets.QMessageBox, "question") as decision):
                 self.app.sendEvent(self.app, QtCore.QEvent(QtCore.QEvent.Quit))
-                self.assertEqual(decision.call_count, 1)
+                self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
+                decision.assert_not_called()
             self.assertFalse(self.window._shutdown_complete)
         finally:
             self.app.removeEventFilter(self.window._application_quit_guard)
@@ -390,13 +395,15 @@ class CommandSettingsUiTests(unittest.TestCase):
         self.assertIs(self.service, self.window.project_save_service)
         exact = self.edits()
         original_id = self.session.project.project_id
-        self.assertTrue(self.new_project(QtWidgets.QMessageBox.Save, ("letter", "letter", "illustration")))
+        self.window.message_tab.title_input.setText("Autosaved title")
+        self.assertTrue(self.new_project(("letter", "letter", "illustration")))
         self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy, seconds=180)
         self.assertNotEqual(self.session.project.project_id, original_id)
         saved = ProjectRepository(self.service.editable_root / original_id / ".lettersmith-project").load()
         self.assertIn("Final A", saved.project.get_message(self.ids[1])["html"])
         self.assertIn("Final B", saved.project.get_message(self.ids[3])["html"])
         self.assertEqual(saved.project.get_prompt(self.ids[3])["text"], exact)
+        self.assertEqual(saved.project.to_dict()["metadata"]["recipient_title"], "Autosaved title")
         self.assertEqual([p["type"] for p in self.session.project.pages], ["letter", "letter", "illustration"])
         self.assert_fresh_pages(self.session.project.pages)
         self.assertFalse(self.session.project.to_dict()["sound"].get("playlist"))
@@ -404,11 +411,12 @@ class CommandSettingsUiTests(unittest.TestCase):
         self.assertEqual(self.window.title_bar._project_title, "")
         self.assertTrue(self.service.has_unsaved_editable_changes())
 
-    def test_save_failure_and_edit_during_save_cancel_transition(self):
+    def test_failed_save_keeps_project_and_new_edits_during_save_are_retried(self):
         token = self.session.session_id
+        project_id = self.session.project.project_id
         with mock.patch.object(self.service, "commit_editable_save", side_effect=OSError("synthetic write failure")):
-            self.assertTrue(self.new_project(QtWidgets.QMessageBox.Save))
-            self.wait(lambda: not self.forge._busy)
+            self.assertTrue(self.new_project())
+            self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
         self.assertFalse(self.window.project_lifecycle.busy)
         self.assertEqual(self.session.session_id, token)
         started, release = threading.Event(), threading.Event()
@@ -420,7 +428,7 @@ class CommandSettingsUiTests(unittest.TestCase):
             return commit(capture)
         with mock.patch.object(self.service, "commit_editable_save", side_effect=delayed):
             try:
-                self.assertTrue(self.new_project(QtWidgets.QMessageBox.Save))
+                self.assertTrue(self.new_project())
                 self.wait(started.is_set)
                 self.assertFalse(self.window.title_bar.new_project_action.isEnabled())
                 self.assertFalse(self.window.command_tab.go_btn.isEnabled())
@@ -428,24 +436,28 @@ class CommandSettingsUiTests(unittest.TestCase):
                 self.session.project.rename_page(self.ids[0], "Newer change")
             finally:
                 release.set()
-            self.wait(lambda: not self.forge._busy)
+            self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
         self.assertFalse(self.window.project_lifecycle.busy)
         self.assertTrue(self.window.title_bar.new_project_action.isEnabled())
-        self.assertEqual(self.session.session_id, token)
-        self.assertTrue(self.service.has_unsaved_editable_changes())
+        self.assertNotEqual(self.session.session_id, token)
+        saved = ProjectRepository(self.service.editable_root / project_id / ".lettersmith-project").load()
+        self.assertEqual(saved.project.get_page(self.ids[0])["name"], "Newer change")
 
-    def test_discard_new_and_failed_candidate_keep_saved_project(self):
+    def test_new_project_keeps_latest_draft_even_after_failed_candidate(self):
         self.assertTrue(self.window.flush_project_edits())
         destination, saved = self.service.save_editable()
         self.session.project.rename_page(self.ids[0], "Draft change")
         token = self.session.session_id
         with mock.patch.object(self.service, "prepare_new_project", side_effect=OSError("not writable")):
-            self.assertFalse(self.new_project(QtWidgets.QMessageBox.Discard))
+            self.assertFalse(self.new_project())
         self.assertEqual(self.session.session_id, token)
-        self.assertTrue(self.new_project(QtWidgets.QMessageBox.Discard, ("illustration", "end_page")))
+        self.assertEqual(ProjectRepository(destination / ".lettersmith-project").load().revision, saved.revision)
+        self.assertTrue(self.new_project(("illustration", "end_page")))
+        self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
         self.assertNotEqual(self.session.session_id, token)
         self.assertFalse(any(p["message"] for p in self.session.project.pages))
-        self.assertEqual(ProjectRepository(destination / ".lettersmith-project").load().revision, saved.revision)
+        latest = ProjectRepository(destination / ".lettersmith-project").load()
+        self.assertEqual(latest.project.get_page(self.ids[0])["name"], "Draft change")
 
     def test_conflict_and_invalid_pending_field_prevent_exit(self):
         self.assertTrue(self.window.flush_project_edits())
@@ -455,9 +467,10 @@ class CommandSettingsUiTests(unittest.TestCase):
         external.project.rename_page(self.ids[0], "Other writer")
         external = repository.save(external.project, asset_root=external.asset_root, expected_revision=external.revision)
         self.session.project.rename_page(self.ids[0], "Local writer")
-        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Save):
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as decision:
             self.window.close()
-            self.wait(lambda: not self.forge._busy)
+            self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
+            decision.assert_not_called()
         self.assertFalse(self.window._shutdown_complete)
         self.assertFalse(self.window.project_lifecycle.busy)
         self.assertEqual(repository.load().revision, external.revision)
@@ -486,7 +499,8 @@ class CommandSettingsUiTests(unittest.TestCase):
     def test_view_restore_failure_reports_recoverable_committed_project(self):
         original_id = self.session.project.project_id
         with mock.patch.object(self.window.image_tab, "refresh_from_disk", side_effect=OSError("synthetic view failure")):
-            self.new_project(QtWidgets.QMessageBox.Discard)
+            self.new_project()
+            self.wait(lambda: not self.window.project_lifecycle.busy and not self.forge._busy)
         self.assertNotEqual(self.session.project.project_id, original_id)
         self.assertEqual(active_project_repository(self.root).load().project.project_id, self.session.project.project_id)
         self.assertFalse(self.window.project_lifecycle.busy)
@@ -497,9 +511,10 @@ class CommandSettingsUiTests(unittest.TestCase):
         self.assertIs(self.service, self.window.project_save_service)
         exact = self.edits()
         original_id = self.session.project.project_id
-        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Save):
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as decision:
             self.window.close()
             self.wait(lambda: self.window._shutdown_complete or not self.window.project_lifecycle.busy, seconds=180)
+            decision.assert_not_called()
         self.assertTrue(self.window._shutdown_complete, self.window._status.currentMessage())
         saved = ProjectRepository(self.service.editable_root / original_id / ".lettersmith-project").load()
         self.assertIn("Final B", saved.project.get_message(self.ids[3])["html"])
@@ -508,17 +523,49 @@ class CommandSettingsUiTests(unittest.TestCase):
         self.assertEqual(restarted.project.project_id, original_id)
         self.assertEqual(restarted.project.get_prompt(self.ids[3])["text"], exact)
 
-    def test_exit_discard_restores_last_save_without_destroying_libraries(self):
+    def test_exit_waits_for_autosave_and_updates_the_saved_letter(self):
         self.assertTrue(self.window.flush_project_edits())
         destination, saved = self.service.save_editable()
-        self.edits()
-        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Discard):
-            self.window.close()
+        exact = self.edits()
+        self.wait(lambda: self.window._autosave_active_revision is None)
+        started, release = threading.Event(), threading.Event()
+        snapshot = self.service.save_workspace_snapshot
+
+        def delayed(**kwargs):
+            started.set()
+            if not release.wait(10):
+                raise RuntimeError("Test autosave was not released")
+            return snapshot(**kwargs)
+
+        with (mock.patch.object(self.service, "save_workspace_snapshot", side_effect=delayed),
+              mock.patch.object(QtWidgets.QMessageBox, "question") as decision):
+            try:
+                self.window._start_project_autosave(self.window.project_dirty.revision)
+                self.wait(started.is_set)
+                self.window.close()
+                self.assertTrue(self.window.project_lifecycle.busy)
+                self.assertFalse(self.window._shutdown_complete)
+            finally:
+                release.set()
             self.wait(lambda: self.window._shutdown_complete or not self.window.project_lifecycle.busy, seconds=180)
+            decision.assert_not_called()
         self.assertTrue(self.window._shutdown_complete, self.window._status.currentMessage())
         restarted = get_project_session(self.root)
-        self.assertEqual(restarted.project.get_prompt(self.ids[3])["text"], saved.project.get_prompt(self.ids[3])["text"])
-        self.assertEqual(ProjectRepository(destination / ".lettersmith-project").load().revision, saved.revision)
+        self.assertEqual(restarted.project.get_prompt(self.ids[3])["text"], exact)
+        latest = ProjectRepository(destination / ".lettersmith-project").load()
+        self.assertNotEqual(latest.revision, saved.revision)
+        self.assertEqual(latest.project.get_prompt(self.ids[3])["text"], exact)
+
+    def test_idle_autosave_preserves_an_unfinished_draft_without_a_notification(self):
+        from types import SimpleNamespace
+        with mock.patch.object(self.service, "save_eligibility", return_value=SimpleNamespace(
+                can_save=False, blocked_reason="Draft has no title")), mock.patch.object(self.window, "toast") as toast:
+            self.session.project.rename_page(self.ids[0], "Incomplete draft")
+            self.wait(lambda: self.window.title_bar.save_indicator.text() == "Saved on this computer · Not published"
+                      and not self.window.project_dirty.is_dirty)
+            stored = active_project_repository(self.root).load().project
+            self.assertEqual(stored.get_page(self.ids[0])["name"], "Incomplete draft")
+            toast.assert_not_called()
 
 
 if __name__ == "__main__":

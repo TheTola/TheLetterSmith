@@ -2474,7 +2474,7 @@ class PromptWriterPanel(QtWidgets.QWidget):
             return True
         except (OSError, ValueError, RuntimeError, TypeError):
             self._persistence_failed = True
-            self.prompt_status.setText("Prompt draft could not be saved. Retry Save before continuing.")
+            self.prompt_status.setText("Prompt draft could not be saved. Your edits are still open.")
             LOGGER.exception("Prompt Writer canonical save failed")
             return False
 
@@ -4297,18 +4297,20 @@ class PromptWriterPanel(QtWidgets.QWidget):
                 "Prompt Writer could not be cleared or saved.",
             )
 
-    def _on_close(self):
+    def _on_close(self) -> bool:
         if self._shutdown or self._hide_timer.isActive():
-            return
+            return True
         self._proofread_visible_prompt_fields("close")
         if not self._persist_state_now():
             show_lettersmith_message(
                 self,
                 "Prompt Writer",
-                "The current Prompt Writer state could not be saved.",
+                "The draft could not be saved. Prompt Writer remains open.",
             )
+            return False
         self.popdown()
         self.dismissed.emit()
+        return True
 
     close_with_anim = _on_close
 
@@ -4511,7 +4513,9 @@ class PromptWriterPanel(QtWidgets.QWidget):
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         if not self._shutdown:
-            self._on_close()
+            if not self._on_close():
+                event.ignore()
+                return
             self._finish_close_animation()
         super().closeEvent(event)
 

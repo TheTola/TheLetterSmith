@@ -1116,10 +1116,16 @@ class FloatingEditorTests(unittest.TestCase):
         self.workspace.render_preview()
         self._wait_for(lambda: self.workspace.shared_preview.viewed_page_id == self.letter_a)
         result = []
-        self.workspace.shared_preview.view.page().runJavaScript("JSON.stringify({navigation:getComputedStyle(document.getElementById('page-navigation')).display, text:getComputedStyle(document.querySelector('.ls-editor-message')).opacity})", result.append)
+        self.workspace.shared_preview.view.page().runJavaScript("""
+            const navigation = document.getElementById('page-navigation');
+            JSON.stringify({navigation: navigation && getComputedStyle(navigation).display,
+                            text: getComputedStyle(document.querySelector('.ls-editor-message')).opacity});
+        """, result.append)
         self._wait_for(lambda:bool(result))
         import json
-        self.assertEqual(json.loads(result[0]), {'navigation':'none','text':'1'})
+        result = json.loads(result[0])
+        self.assertIn(result['navigation'], (None, 'none'))
+        self.assertEqual(result['text'], '1')
 
     def test_only_explicit_open_shows_editor_and_close_keeps_formatting(self):
         workspace = self.tab.messages_workspace

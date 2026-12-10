@@ -54,6 +54,7 @@ from ui_dialogs import (
     show_lettersmith_message,
 )
 from ui_constants import (
+    PREVIEW_VIEWPORTS,
     HELP_HIDE_DELAY_MS,
     HELP_HOVER_DELAY_MS,
     TOAST_DURATION_MS,
@@ -171,7 +172,7 @@ PREVIEW_BORDER_PX = 2
 PREVIEW_FRAME_EXTRA = PREVIEW_BORDER_PX * 2
 PREVIEW_CONTENT_BACKGROUND = "#0F1116"
 FORGE_PREVIEW_BACKGROUND = "#0b0c12"
-FORGE_WINDOW_VIEWPORT = QSize(1600, 760)
+FORGE_WINDOW_VIEWPORT = QSize(*PREVIEW_VIEWPORTS["window"])
 
 
 class _ContextFooter(QtWidgets.QStackedWidget):
@@ -726,14 +727,20 @@ class _ProjectAutosaveTask(QtCore.QRunnable):
         self.signals = _ProjectAutosaveSignals()
         self.destination = ""
         self.error = ""
+        self.has_deferred_snapshot = False
 
     @QtCore.Slot()
     def run(self) -> None:
         try:
-            destination = self.service.save_workspace_snapshot(
-                reason=self.reason,
-                defer_play_metadata=True,
-            )
+            try:
+                destination = self.service.save_workspace_snapshot(
+                    reason=self.reason,
+                    defer_play_metadata=True,
+                )
+                self.has_deferred_snapshot = True
+            except ProjectNotReadyError:
+                # An unfinished letter still has a canonical draft to save.
+                destination = self.service.save_project().asset_root
         except Exception as error:
             self.error = str(error)
             self.signals.failed.emit(self.revision, self.error)
@@ -816,7 +823,6 @@ class TitleBar(QtWidgets.QWidget):
             self,
         )
         self._project_title = ""
-        self._project_dirty = False
         layout.addWidget(self.title_label)
         self.save_indicator = QtWidgets.QLabel("Unsaved changes", self)
         self.save_indicator.setAccessibleName("Project save and publication status")
@@ -1108,18 +1114,12 @@ class TitleBar(QtWidgets.QWidget):
         self._sync_max_restore_button()
         self.apply_theme(self.theme_service)
 
-    def set_project_dirty(self, dirty: bool) -> None:
-        self._project_dirty = bool(dirty)
-        self._render_title()
-
     def set_project_title(self, title: str) -> None:
         self._project_title = str(title or "").strip()
         self._render_title()
 
     def _render_title(self) -> None:
         title = "The Silver-Tongued Lettersmith"
-        if self._project_dirty:
-            title = f"Unsaved changes — {title}"
         if self._project_title:
             title = f"{title} — {self._project_title}"
         self.title_label.setText(title)
@@ -1811,6 +1811,23 @@ class HelpPopover(QFrame):
 # ===================================================================================================================================================================================
 # Nexus Main Window
 # ===================================================================================================================================================================================
+class _ForgeAudioBridge(QtCore.QObject):
+    def __init__(self, view, owner):
+        super().__init__(view)
+        self.owner = owner
+
+    @QtCore.Slot(str, str)
+    def change(self, token, setting):
+        if not self.owner._is_current_forge_audio_source(token):
+            return
+        key, _, value = setting.partition(":")
+        sound = self.owner.sound_tab
+        if key == "volume" and value.isascii() and value.isdecimal() and len(value) <= 3:
+            sound.volume.setValue(min(100, int(value)))
+        elif key == "muted" and value in {"false", "true"}:
+            sound.set_preview_muted(value == "true")
+
+
 class _ForgePreviewFullscreenWindow(QtWidgets.QWidget):
     """Top-level surface that fullscreens only the interactive letter preview."""
 
@@ -1985,6 +2002,10 @@ class Nexus(QtWidgets.QMainWindow):
         self._autosave_active_revision: int | None = None
         self._autosave_pending_revision: int | None = None
         self._autosave_tasks: dict[int, _ProjectAutosaveTask] = {}
+        self._project_autosave_timer = QtCore.QTimer(self)
+        self._project_autosave_timer.setSingleShot(True)
+        self._project_autosave_timer.setInterval(1500)
+        self._project_autosave_timer.timeout.connect(self._autosave_idle_project)
         self._forge_fullscreen_active = False
         self._forge_fullscreen_window: Optional[
             _ForgePreviewFullscreenWindow
@@ -2278,6 +2299,7 @@ class Nexus(QtWidgets.QMainWindow):
         self._sound_preview_index: Optional[int] = None
         self._forge_preview_mode = "window"
         self._forge_preview_generation = 0
+        self._forge_audio_source = None
         self._forge_viewport_measurement: dict[str, object] | None = None
         self._forge_viewport_timer = QtCore.QTimer(self)
         self._forge_viewport_timer.setSingleShot(True)
@@ -2669,7 +2691,7 @@ class Nexus(QtWidgets.QMainWindow):
         # Canonical owner events already reach both the shell dirty controller
         # and Forge. Keep the legacy editor fallback without duplicate signals.
         if self.message_tab.messages_workspace is None:
-            self.message_tab.project_changed.connect(lambda: self.project_dirty.mark_changed("message"))
+            self.message_tab.project_changed.connect(lambda: self._mark_project_changed("message"))
             self.message_tab.project_changed.connect(self.forge_tab.schedule_refresh)
         self.message_tab.project_changed.connect(
             self._record_protected_edit
@@ -2804,12 +2826,13 @@ class Nexus(QtWidgets.QMainWindow):
             "debug",
             "last_music_folder",
             "settings_schema_version",
+            "sound_preview_muted",
             "visionary_url",
             PROMPT_WRITER_PROVIDER_KEY,
         }
         ignored.update({"application_theme", "theme_family", "theme_mode"})
         if any(not key.startswith("ui_") and not key.startswith("last_") and key not in ignored for key in keys):
-            self.project_dirty.mark_changed("settings")
+            self._mark_project_changed("settings")
 
     def _initialize_context_footer(self) -> None:
         """One physical footer, with views supplied by their feature owners."""
@@ -2844,6 +2867,9 @@ class Nexus(QtWidgets.QMainWindow):
         self._status.addPermanentWidget(self.context_footer, 1)
         self.application_stack.currentChanged.connect(self._sync_context_footer)
         self.sound_tab.sound_state_changed.connect(self._refresh_sound_footer)
+        self.sound_tab.sound_state_changed.connect(self._sync_forge_preview_audio)
+        self.sound_tab.volume_changed.connect(self._sync_forge_preview_audio)
+        self.sound_tab.preview_mute_changed.connect(self._sync_forge_preview_audio)
         self.sound_tab.library.changed.connect(self._refresh_sound_footer)
         self._refresh_pages_footer()
         self._refresh_sound_footer()
@@ -2882,15 +2908,36 @@ class Nexus(QtWidgets.QMainWindow):
             self._refresh_pages_footer()
         if event.kind in {"selection", "project_replaced", "persisted"}:
             return
-        self.project_dirty.mark_changed(f"pages:{event.kind}")
+        self._mark_project_changed(f"pages:{event.kind}")
+
+    def _mark_project_changed(self, source: str) -> None:
+        self.project_dirty.mark_changed(source)
+        if self._autosave_active_revision is None and self.project_state.is_project_ready:
+            self._project_autosave_timer.start()
 
     def _update_project_save_indicator(self, dirty: bool) -> None:
-        controller = getattr(getattr(self, "forge_tab", None), "saved_projects", None)
-        unsaved = controller.service.has_unsaved_editable_changes() if controller is not None else False
-        self.title_bar.set_project_dirty(dirty or unsaved)
         if self._autosave_active_revision is None:
             from project_status import project_status_text
-            self.title_bar.save_indicator.setText(project_status_text(self.settings_store.snapshot(), unsaved=dirty or unsaved))
+
+            self.title_bar.save_indicator.setText(
+                project_status_text(self.settings_store.snapshot(), unsaved=dirty)
+            )
+
+    def _autosave_idle_project(self) -> None:
+        if (self._shutdown_in_progress or self._shutdown_complete or not self.project_dirty.is_dirty
+                or self._autosave_active_revision is not None or not self.project_state.is_project_ready):
+            return
+        if self.project_save_service.is_test_recipient():
+            return
+        forge = getattr(self, "forge_tab", None)
+        if forge is not None and forge.is_protected_project():
+            return
+        if (self.project_lifecycle.busy or self.project_session.is_restoring
+                or (forge is not None and forge.operation_in_progress)
+                or QtWidgets.QApplication.activeModalWidget() is not None):
+            self._project_autosave_timer.start()
+            return
+        self._start_project_autosave(self.project_dirty.revision)
 
     def _on_project_state_transition(
         self,
@@ -2952,7 +2999,8 @@ class Nexus(QtWidgets.QMainWindow):
         self._stop_help_movies()
         self.application_stack.setCurrentWidget(self.recipient_page)
         self.recipient_page.focus_recipient()
-        self.status("A recipient is required before editing.")
+        if not getattr(self, "_project_view_restore_errors", ()):
+            self.status("A recipient is required before editing.")
 
     def _accept_recipient(
         self,
@@ -2989,11 +3037,7 @@ class Nexus(QtWidgets.QMainWindow):
             self.toast("The saved project is unavailable. Choose Load to browse saved projects.", ms=5000)
             return
         self._initialize_project_tabs()
-        if self.project_state.is_project_ready:
-            self.project_lifecycle.open_saved(entry)
-        elif self.project_lifecycle._begin():
-            if not self.forge_tab.saved_projects._read_and_open(entry, finished=self.project_lifecycle.finish):
-                self.project_lifecycle.finish()
+        self.project_lifecycle.open_saved(entry)
 
     def _show_stock_letters_from_recipient_page(self) -> None:
         self._show_letter_menu_from_recipient_page(stock=True)
@@ -3116,11 +3160,18 @@ class Nexus(QtWidgets.QMainWindow):
         except Exception:
             pass
 
-    def set_save_feedback(self, state: str) -> None:
+    def set_save_feedback(self, state: str, *, quiet: bool = False) -> None:
+        if quiet and state == "Saved":
+            self._update_project_save_indicator(self.project_dirty.is_dirty)
+            return
         if state == "Saved":
             state = "Saved on this computer"
         self.title_bar.save_indicator.setText(state)
-        QtCore.QTimer.singleShot(1800, self, lambda: self._update_project_save_indicator(self.project_dirty.is_dirty))
+        if quiet:
+            return
+        QtCore.QTimer.singleShot(
+            1800, self, lambda: self._update_project_save_indicator(self.project_dirty.is_dirty)
+        )
         self.toast(state, ms=60000 if state == "Saving…" else 1600)
         animation = getattr(self, "_save_feedback_animation", None)
         if animation is not None:
@@ -3713,17 +3764,16 @@ class Nexus(QtWidgets.QMainWindow):
         )
         if callable(flush_prompt_writer) and not flush_prompt_writer():
             return "Project not saved: Prompt Writer state could not be saved."
-        eligibility = self.project_save_service.save_eligibility()
-        if not eligibility.can_save:
-            return f"Project not saved: {eligibility.blocked_reason}"
         autosave_pool = getattr(self, "_autosave_pool", None)
         if autosave_pool is not None and dirty is not None:
+            if self.project_lifecycle.busy:
+                return ""
             revision = dirty.revision
             if self._autosave_active_revision is not None:
                 self._autosave_pending_revision = revision
-                return "Project autosave queued."
+                return ""
             self._start_project_autosave(revision)
-            return "Project autosave started."
+            return ""
         try:
             self.project_save_service.save_workspace_snapshot(
                 reason="tab-switch",
@@ -3740,17 +3790,18 @@ class Nexus(QtWidgets.QMainWindow):
         return "Project autosaved."
 
     def _start_project_autosave(self, revision: int) -> None:
+        self._project_autosave_timer.stop()
         task = _ProjectAutosaveTask(
             self.project_save_service,
             revision,
-            "tab-switch",
+            "autosave",
         )
         task.session_id = self.project_session.session_id
         task.signals.completed.connect(self._project_autosave_completed)
         task.signals.failed.connect(self._project_autosave_failed)
         self._autosave_active_revision = int(revision)
         self._autosave_tasks[int(revision)] = task
-        self.set_save_feedback("Saving…")
+        self.set_save_feedback("Saving…", quiet=True)
         self._autosave_pool.start(task)
 
     @QtCore.Slot(int, str)
@@ -3769,7 +3820,8 @@ class Nexus(QtWidgets.QMainWindow):
             self._autosave_tasks.pop(int(revision), None)
             return
         try:
-            self.project_save_service.finish_deferred_workspace_snapshot()
+            if task.has_deferred_snapshot:
+                self.project_save_service.finish_deferred_workspace_snapshot()
         except Exception as error:
             self._project_autosave_failed(int(revision), str(error))
             return
@@ -3786,16 +3838,14 @@ class Nexus(QtWidgets.QMainWindow):
             and not self._shutdown_in_progress
             and not self._shutdown_complete
         ):
-            self._start_project_autosave(self.project_dirty.revision)
+            self._project_autosave_timer.start()
             return
         if (
             saved
             and not self._shutdown_in_progress
             and not self._shutdown_complete
         ):
-            play_ui_sound(UiSound.SAVED)
-            self.status("Project autosaved.")
-            self.set_save_feedback("Saved")
+            self.set_save_feedback("Saved", quiet=True)
 
     @QtCore.Slot(int, str)
     def _project_autosave_failed(self, revision: int, message: str) -> None:
@@ -3815,13 +3865,11 @@ class Nexus(QtWidgets.QMainWindow):
             and not self._shutdown_in_progress
             and not self._shutdown_complete
         ):
-            self._start_project_autosave(self.project_dirty.revision)
+            self._project_autosave_timer.start()
             return
-        _LOGGER.error("Project tab-switch autosave failed: %s", message)
+        _LOGGER.error("Project autosave failed: %s", message)
         if not self._shutdown_in_progress and not self._shutdown_complete:
-            play_ui_sound(UiSound.ERROR)
-            self.status(f"Project autosave failed: {message}")
-            self.set_save_feedback("Save failed")
+            self.set_save_feedback("Save failed", quiet=True)
 
     def _finish_project_autosave_for_shutdown(
         self,
@@ -3835,7 +3883,7 @@ class Nexus(QtWidgets.QMainWindow):
         while True:
             revision = self._autosave_active_revision
             if revision is None:
-                if not self.project_dirty.is_dirty:
+                if not self.project_dirty.is_dirty or self.project_save_service.is_test_recipient():
                     self._autosave_pending_revision = None
                     return True
                 forge_tab = getattr(self, "forge_tab", None)
@@ -3843,8 +3891,7 @@ class Nexus(QtWidgets.QMainWindow):
                 if callable(is_protected) and is_protected():
                     self._autosave_pending_revision = None
                     return True
-                eligibility = self.project_save_service.save_eligibility()
-                if not eligibility.can_save:
+                if not self.project_state.is_project_ready:
                     return True
                 if monotonic() >= deadline:
                     return False
@@ -3876,7 +3923,8 @@ class Nexus(QtWidgets.QMainWindow):
                     continue
                 return False
             try:
-                self.project_save_service.finish_deferred_workspace_snapshot()
+                if task.has_deferred_snapshot:
+                    self.project_save_service.finish_deferred_workspace_snapshot()
             except Exception:
                 _LOGGER.exception(
                     "Deferred autosave finalization failed during shutdown."
@@ -4121,6 +4169,8 @@ class Nexus(QtWidgets.QMainWindow):
         if _ok and self.html_preview is not None and self.html_preview.url() == QUrl("about:blank"):
             self._forge_preview_unload_pending = False
         self._update_forge_preview_zoom()
+        if _ok:
+            self._sync_forge_preview_audio()
         self._set_forge_preview_visible(
             self.tabbar.currentIndex() == 3
             and self.preview_stack.currentWidget() is self.html_preview
@@ -4198,6 +4248,7 @@ class Nexus(QtWidgets.QMainWindow):
         if view is not None:
             return view
 
+        from PySide6.QtWebChannel import QWebChannel
         from PySide6.QtWebEngineCore import QWebEngineScript
 
         web_view_type, settings_type = _webengine_components()
@@ -4211,14 +4262,42 @@ class Nexus(QtWidgets.QMainWindow):
                 const params = new URLSearchParams(location.search);
                 if (location.protocol !== 'file:' || !params.has('lettersmith')) return;
                 const page = params.get('forgePage');
+                const volume = params.get('forgeVolume');
                 window.letterSmithForgePreview = {
                     phone: params.get('forgePhone') === '1',
                     page: page === null ? null : Number(page),
                     opened: params.get('forgeOpened') === '1',
+                    muted: params.get('forgeMute') === '1',
+                    volume: volume === null ? null : Number(volume),
                 };
             })();
         """)
         view.page().scripts().insert(preview_script)
+        library = QtCore.QFile(":/qtwebchannel/qwebchannel.js")
+        if library.open(QtCore.QIODevice.ReadOnly):
+            channel = QWebChannel(view.page())
+            view._forge_audio_bridge = _ForgeAudioBridge(view, self)
+            channel.registerObject("forgeAudio", view._forge_audio_bridge)
+            view.page().setWebChannel(channel, QWebEngineScript.ApplicationWorld)
+            audio_script = QWebEngineScript()
+            audio_script.setName("Forge preview audio")
+            audio_script.setWorldId(QWebEngineScript.ApplicationWorld)
+            audio_script.setInjectionPoint(QWebEngineScript.DocumentReady)
+            audio_script.setSourceCode(bytes(library.readAll()).decode("utf-8") + """
+                (() => {
+                    const token = new URLSearchParams(location.search).get('lettersmith');
+                    if (location.protocol !== 'file:' || !token) return;
+                    new QWebChannel(qt.webChannelTransport, channel => {
+                        document.addEventListener('lettersmith:preview-audio', event => {
+                            channel.objects.forgeAudio.change(token, event.detail);
+                        });
+                    });
+                })();
+            """)
+            library.close()
+            view.page().scripts().insert(audio_script)
+        else:
+            _LOGGER.error("Could not load the Forge preview audio bridge.")
         view.setStyleSheet(f"background-color:{FORGE_PREVIEW_BACKGROUND};")
         view.page().setBackgroundColor(QColor(FORGE_PREVIEW_BACKGROUND))
         view.settings().setAttribute(
@@ -4464,6 +4543,7 @@ class Nexus(QtWidgets.QMainWindow):
             query.removeQueryItem("forgePhone")
             if phone:
                 query.addQueryItem("forgePhone", "1")
+            self._set_forge_audio_query(query)
             if isinstance(position, list) and len(position) == 2 and type(position[0]) is int:
                 query.removeQueryItem("forgePage")
                 query.addQueryItem("forgePage", str(position[0]))
@@ -4526,11 +4606,39 @@ class Nexus(QtWidgets.QMainWindow):
             else self._forge_preview_generation
         )
         query = QUrlQuery()
-        query.addQueryItem("lettersmith", f"{cache_token}-{self._forge_preview_generation}")
+        token = f"{cache_token}-{self._forge_preview_generation}"
+        query.addQueryItem("lettersmith", token)
         if mode == "portrait":
             query.addQueryItem("forgePhone", "1")
+        self._set_forge_audio_query(query)
         viewer_url.setQuery(query)
+        self._forge_audio_source = (viewer_url.toLocalFile(), token, self.project_session.session_id)
         view.setUrl(viewer_url)
+
+    def _set_forge_audio_query(self, query):
+        query.removeAllQueryItems("forgeMute")
+        query.removeAllQueryItems("forgeVolume")
+        query.addQueryItem("forgeVolume", str(self.sound_tab.volume.value()))
+        if self.sound_tab.preview_muted:
+            query.addQueryItem("forgeMute", "1")
+
+    def _is_current_forge_audio_source(self, token):
+        view = self.html_preview
+        if view is None or not token or self.tabbar.currentIndex() != 3:
+            return False
+        url = view.url()
+        return (url.isLocalFile() and QUrlQuery(url).queryItemValue("lettersmith") == token
+                and self._forge_audio_source == (url.toLocalFile(), token, self.project_session.session_id)
+                and not self.project_session.is_restoring)
+
+    def _sync_forge_preview_audio(self, *_):
+        view = self.html_preview
+        if view is None:
+            return
+        token = QUrlQuery(view.url()).queryItemValue("lettersmith")
+        if self._is_current_forge_audio_source(token):
+            levels = f"{self.sound_tab.volume.value()}, {json.dumps(self.sound_tab.preview_muted)}"
+            view.page().runJavaScript("window.letterSmithForgePreview?.setAudio?.(" + levels + ");")
 
     def _set_forge_preview_visible(self, visible: bool) -> None:
         view = self.html_preview
@@ -5166,7 +5274,7 @@ class Nexus(QtWidgets.QMainWindow):
                     raise RuntimeError("A saved preview is still finishing; retry Exit")
             lifecycle = getattr(self, "project_lifecycle", None)
             if lifecycle is not None and lifecycle._exit_token is not None and not lifecycle.exit_is_authorized():
-                raise RuntimeError("New edits arrived after the exit decision; retry Exit")
+                return False
         except Exception as error:
             _LOGGER.exception("Shutdown preparation failed.")
             self.status(f"Exit stopped: {error}. The project remains open.")
@@ -5185,6 +5293,7 @@ class Nexus(QtWidgets.QMainWindow):
         cleanup_errors = []
         self._forge_viewport_timer.stop()
         self._preview_geometry_timer.stop()
+        self._project_autosave_timer.stop()
         _LOGGER.info("Application resource shutdown started.")
         try:
             try:
@@ -5550,14 +5659,15 @@ class Nexus(QtWidgets.QMainWindow):
             event.ignore()
             if self.project_lifecycle._exit_token is not None:
                 self.project_lifecycle.exit_failed()
-                self.status("New edits arrived before closing. They remain open; retry Exit.")
-                return
             self.project_lifecycle.request_exit()
             return
-        # The decision is complete before any player, callback or worker is stopped.
+        # The draft is durable before any player, callback or worker is stopped.
         if not self.shutdown():
+            newer_edits = not self.project_lifecycle.exit_is_authorized()
             self.project_lifecycle.exit_failed()
             event.ignore()
+            if newer_edits and not self._shutdown_complete:
+                QtCore.QTimer.singleShot(0, self, self.close)
             return
         self.project_lifecycle.finish()
         super().closeEvent(event)
@@ -5609,16 +5719,20 @@ class Nexus(QtWidgets.QMainWindow):
                 modal.activateWindow()
                 return False
             focus = QtWidgets.QApplication.focusWidget()
+            if isinstance(focus, QtWidgets.QLineEdit) and not focus.hasAcceptableInput():
+                self.status("Correct the highlighted field. Your edit is retained.")
+                return False
+            messages = getattr(self, "message_tab", None)
+            if messages is not None and not messages.flush_pending_details():
+                self.status(messages.status.text() or "The project details could not be saved. Your edits are retained.")
+                return False
             if isinstance(focus, QtWidgets.QLineEdit):
-                if not focus.hasAcceptableInput():
-                    self.status("Correct the highlighted field or cancel the operation; your edit is retained.")
-                    return False
                 focus.clearFocus()
             images = getattr(self, "image_tab", None)
             if images is not None and images.flush_pending_edits() is False:
                 self.status("The pending page name could not be committed. Repair it in Images before saving.")
                 return False
-            workspace = getattr(getattr(self, "message_tab", None), "messages_workspace", None)
+            workspace = getattr(messages, "messages_workspace", None)
             if workspace is not None and not workspace.save():
                 self.status("The Messages draft could not be saved. Repair or recover it before continuing.")
                 return False
@@ -5651,8 +5765,7 @@ class Nexus(QtWidgets.QMainWindow):
         if isinstance(panel, QtWidgets.QWidget):
             try:
                 if panel.is_open and (page_id is None or page_id == panel._view_page_id):
-                    panel.close_with_anim()
-                    return False
+                    return panel.close_with_anim() is False
             except RuntimeError:
                 self._prompt_writer_win = None
         self.open_prompt_writer(page_id=page_id)

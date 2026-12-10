@@ -15,7 +15,8 @@ DOC_GUID_RE = re.compile(
     re.IGNORECASE,
 )
 STYLE_ATTR_RE = re.compile(r"\sstyle=(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
-FONT_FAMILY_DECL_RE = re.compile(r"(font-family\s*:\s*)([^;]+)", re.IGNORECASE)
+_STYLE_BLOCK_RE = re.compile(r"(<style\b[^>]*>)(.*?)(</style\s*>)", re.IGNORECASE | re.DOTALL)
+FONT_FAMILY_DECL_RE = re.compile(r"(^|[;{])([ \t\r\n]*font-family\s*:\s*)([^;}]+)", re.IGNORECASE)
 CSS_LENGTH_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(pt|px|em|rem|%)$", re.IGNORECASE)
 CSS_LINE_HEIGHT_RE = re.compile(r"^(-?\d+(?:\.\d+)?)%?$", re.IGNORECASE)
 FRAGMENT_NOISE_TAG_RE = re.compile(
@@ -727,14 +728,17 @@ def extract_font_families(raw: str) -> list[str]:
     seen: set[str] = set()
     families: list[str] = []
 
-    for match in FONT_FAMILY_DECL_RE.finditer(text):
-        for part in _split_css_font_family_list(match.group(2)):
-            family = _unquote_css_font_family(part)
-            key = _font_key(family)
-            if not family or key in GENERIC_FONT_FAMILIES or key in seen:
-                continue
-            seen.add(key)
-            families.append(family)
+    sections = [match.group(2) for match in STYLE_ATTR_RE.finditer(text)]
+    sections.extend(match.group(2) for match in _STYLE_BLOCK_RE.finditer(text))
+    for css in sections:
+        for match in FONT_FAMILY_DECL_RE.finditer(css):
+            for part in _split_css_font_family_list(match.group(3)):
+                family = _unquote_css_font_family(part)
+                key = _font_key(family)
+                if not family or key in GENERIC_FONT_FAMILIES or key in seen:
+                    continue
+                seen.add(key)
+                families.append(family)
 
     return families
 
@@ -753,16 +757,15 @@ def rewrite_font_families(
     if not alias_by_key:
         return raw
 
-    def repl(match: re.Match[str]) -> str:
-        prefix = match.group(1)
-        value = match.group(2)
+    def repl(match: re.Match[str], quote: str = "'") -> str:
+        boundary, prefix, value = match.groups()
         rebuilt: list[str] = []
         inserted: set[str] = set()
 
         for part in _split_css_font_family_list(value):
             family = _unquote_css_font_family(part)
             alias = alias_by_key.get(_font_key(family))
-            alias_value = alias if raw_css else (f"'{alias}'" if alias else "")
+            alias_value = alias if raw_css else f"{quote}{alias}{quote}"
             if alias and alias not in inserted and prepend:
                 rebuilt.append(alias_value)
                 inserted.add(alias)
@@ -771,9 +774,16 @@ def rewrite_font_families(
                 rebuilt.append(alias_value)
                 inserted.add(alias)
 
-        return prefix + ", ".join(rebuilt)
+        return boundary + prefix + ", ".join(rebuilt)
 
-    return FONT_FAMILY_DECL_RE.sub(repl, raw)
+    if raw_css:
+        return FONT_FAMILY_DECL_RE.sub(repl, raw)
+    html = STYLE_ATTR_RE.sub(
+        lambda match: ' style=' + match[1] + FONT_FAMILY_DECL_RE.sub(
+            lambda declaration: repl(declaration, '"' if match[1] == "'" else "'"), match[2]
+        ) + match[1], raw,
+    )
+    return _STYLE_BLOCK_RE.sub(lambda match: match[1] + FONT_FAMILY_DECL_RE.sub(repl, match[2]) + match[3], html)
 
 
 def normalize_message_fragment(raw: str) -> str:
@@ -928,6 +938,7 @@ class _PassiveMessageHTMLParser(HTMLParser):
         self.blocked_tags: list[str] = []
         self.marker_emitted = False
         self.style_state_emitted = False
+        self.body_style = ""
         self.output_characters = 0
         self.tag_count = 0
 
@@ -970,6 +981,8 @@ class _PassiveMessageHTMLParser(HTMLParser):
         if tag in _BLOCKED_SUBTREES:
             self._start_blocked(tag)
             return
+        if tag == "body" and not self.body_style:
+            self.body_style = _sanitize_style_attribute(dict(attrs).get("style", "") or "", text_only=True)
         if tag in _DOCUMENT_WRAPPERS or tag not in _PASSIVE_TAGS:
             return
         inside_anchor = "a" in self.open_tags
@@ -1140,11 +1153,13 @@ def sanitize_message_html(raw: str) -> str:
         or "ls-linewrap" in lowered
         or "lettersmith-defaults" in lowered
     )
-    if not qt_document:
-        return sanitized
-    if "lettersmith-defaults" not in lowered:
-        sanitized = f'<div class="lettersmith-defaults">{sanitized}</div>'
-    return _QT_DEFAULTS_STYLE + sanitized
+    defaults = qt_document and "lettersmith-defaults" not in lowered
+    if sanitized and (parser.body_style or defaults):
+        cls = ' class="lettersmith-defaults"' if defaults else ""
+        escaped_style = _html.escape(parser.body_style, quote=False).replace('"', '&quot;')
+        style = f' style="{escaped_style}"' if escaped_style else ""
+        sanitized = f"<div{cls}{style}>{sanitized}</div>"
+    return (_QT_DEFAULTS_STYLE if qt_document else "") + sanitized
 
 
 def is_lettersmith_message_html(raw: str, *, filename: str = "") -> bool:

@@ -111,12 +111,12 @@ class CurtainCacheTests(unittest.TestCase):
             muted_fingerprint = generate.build_source_fingerprint(root)
             play = generate.generate_play_bundle(root, message_html="", seed_sfx=False)
             html = (play / "index.html").read_text(encoding="utf-8")
-            self.assertIn("const INITIAL_VOLUME = 37;", html)
-            self.assertIn("const INITIAL_MUTED = true;", html)
+            self.assertIn("const INITIAL_VOLUME = 0;", html)
+            self.assertIn("const INITIAL_MUTED = false;", html)
             settings.update_fields(music_muted=False)
             self.assertNotEqual(generate.build_source_fingerprint(root), muted_fingerprint)
             play = generate.generate_play_bundle(root, message_html="", seed_sfx=False)
-            self.assertIn("const INITIAL_MUTED = false;", (play / "index.html").read_text(encoding="utf-8"))
+            self.assertIn("const INITIAL_VOLUME = 37;", (play / "index.html").read_text(encoding="utf-8"))
 
     def test_prepares_every_variant_and_invalidates_when_cover_changes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

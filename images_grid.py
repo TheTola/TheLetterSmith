@@ -1,11 +1,8 @@
 """A horizontal artwork strip backed by the canonical Images session."""
-import re
-
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from images_workspace import ImageTab as _ImagesWorkspace, PageNavigator
 from project_model import PAGE_TYPES, MAX_PAGES
-from project_paths import application_paths
 from prompt_writer_project import page_label
 
 
@@ -316,7 +313,6 @@ class ImageTab(_ImagesWorkspace):
     def __init__(self, *args, **kwargs):
         self._grid_ready = False
         self._last_strip_selection = None
-        self._turn_dialog = None
         super().__init__(*args, **kwargs)
         root = self.layout()
         while root.count():
@@ -332,6 +328,7 @@ class ImageTab(_ImagesWorkspace):
         self._identity_panel = QtWidgets.QFrame()
         self._identity_panel.setObjectName("ImagesPageDetails")
         self._identity_panel.setProperty("themeRole", "panel")
+        self._identity_panel.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
         self._identity_panel.setStyleSheet(
             "QFrame#ImagesPageDetails { border-radius: 12px; }"
             "QLineEdit, QComboBox { min-height: 28px; padding: 2px 8px; border-radius: 6px; }"
@@ -362,15 +359,9 @@ class ImageTab(_ImagesWorkspace):
         self.type_combo.setFixedWidth(130)
         self.transition_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
         identity_panel_layout.addLayout(self._identity)
-        self.type_note = QtWidgets.QLabel()
-        self.type_note.setAlignment(QtCore.Qt.AlignCenter)
-        self.type_note.hide()
-        identity_panel_layout.addWidget(self.type_note)
         actions = QtWidgets.QHBoxLayout()
         actions.addStretch()
         actions.addWidget(self.add_button)
-        self.preview_turn_button = self._button("Preview Turn", self._preview_turn)
-        actions.addWidget(self.preview_turn_button)
         actions.addStretch()
         identity_panel_layout.addLayout(actions)
         self._header_layout.addWidget(self._identity_panel, 0, 1, QtCore.Qt.AlignCenter)
@@ -379,7 +370,7 @@ class ImageTab(_ImagesWorkspace):
         self.page_list.setAccessibleName("Pages in order from left to right")
         self.page_list.setAccessibleDescription(
             "Click artwork to choose an image. Double-click the title or press F2 to rename. "
-            "Scroll to browse. Use Page actions or right-click for the menu. "
+            "Scroll to browse. Right-click or press Shift+F10 for the page menu. "
             "Control plus Left or Right moves the selected page.")
         self.page_list.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.page_list.customContextMenuRequested.connect(self._show_page_menu)
@@ -411,14 +402,6 @@ class ImageTab(_ImagesWorkspace):
                 "QPushButton { border: none; background: transparent; font-size: 26px; }"
                 "QPushButton:hover { background: palette(alternate-base); border-radius: 4px; }"
                 "QPushButton:focus { border: 1px solid palette(highlight); }")
-        self.page_actions_button = QtWidgets.QToolButton(self.page_list.viewport())
-        self.page_actions_button.setText("⋯")
-        self.page_actions_button.setAccessibleName("Page actions")
-        self.page_actions_button.setToolTip("Page actions")
-        self.page_actions_button.setFixedSize(30, 27)
-        self.page_actions_button.setCursor(QtCore.Qt.PointingHandCursor)
-        self.page_actions_button.setStyleSheet("QToolButton { font-size: 17px; padding: 0; }")
-        self.page_actions_button.clicked.connect(self._show_selected_page_menu)
         self.restore_artwork_button = self._button("Restore Artwork", self._restore_selected_artwork)
         self.restore_artwork_button.setParent(self.page_list.viewport())
         self.page_list.horizontalScrollBar().valueChanged.connect(self._position_card_controls)
@@ -426,6 +409,7 @@ class ImageTab(_ImagesWorkspace):
         for key, callback in (("Return", lambda: self._choose_page(self.session.selected_page_id)),
                               ("Space", lambda: self._choose_page(self.session.selected_page_id)),
                               ("F2", lambda: self._rename_from_card(self.session.selected_page_id)),
+                              ("Shift+F10", self._show_selected_page_menu),
                               ("Ctrl+O", lambda: self._import_page(self.session.selected_page_id)),
                               ("Ctrl+Left", lambda: self._run(lambda: self.move_page(self.session.selected_page_id, -1))),
                               ("Ctrl+Right", lambda: self._run(lambda: self.move_page(self.session.selected_page_id, 1)))):
@@ -569,10 +553,10 @@ class ImageTab(_ImagesWorkspace):
         return menu
 
     def _show_selected_page_menu(self):
-        identity = self.session.selected_page_id
-        if identity is not None:
-            button = self.page_actions_button
-            self._open_page_menu(identity, button.mapToGlobal(button.rect().bottomLeft()))
+        item = self.page_list.currentItem()
+        if item is not None:
+            point = self.page_list.visualItemRect(item).center()
+            self._open_page_menu(item.data(QtCore.Qt.UserRole), self.page_list.viewport().mapToGlobal(point))
 
     def _open_page_menu(self, identity, position):
         menu = self._page_menu(identity)
@@ -589,74 +573,6 @@ class ImageTab(_ImagesWorkspace):
     def _show_background_menu(self, position):
         self._open_page_menu(self.session.selected_page_id, self.mapToGlobal(position))
 
-    def _preview_turn(self):
-        from message_shared_preview import create_shared_preview
-        from page_transitions import PAGE_TRANSITIONS
-
-        if self._turn_dialog is not None:
-            return
-        self._prepare_page_operation()
-        project = self.session.project
-        ids = [page["id"] for page in project.pages]
-        selected = self.session.selected_page_id
-        if selected not in ids or len(ids) < 2:
-            return
-        row = min(ids.index(selected), len(ids) - 2)
-        first, second = ids[row:row+2]
-        dialog = QtWidgets.QDialog(self)
-        dialog.setWindowTitle("Preview Turn")
-        screen = self.screen().availableGeometry()
-        dialog.resize(min(900, screen.width()-48), min(650, screen.height()-80))
-        layout = QtWidgets.QVBoxLayout(dialog)
-        heading = QtWidgets.QLabel(f"{PAGE_TRANSITIONS[project.letter_transition]} · "
-                                   f"{row+1}. {page_label(project, first)} → {row+2}. {page_label(project, second)}")
-        heading.setTextFormat(QtCore.Qt.PlainText)
-        heading.setWordWrap(True)
-        layout.addWidget(heading)
-        preview = create_shared_preview(dialog, self.session, application_paths(self.project_root).cache_root / "images" / "page-turn")
-        if preview is None:
-            dialog.deleteLater()
-            raise RuntimeError("The letter preview renderer is unavailable.")
-        preview.set_page_aspect(16, 10)
-        preview.view.setAccessibleName("Page turn preview")
-        layout.addWidget(preview, 1)
-        status = QtWidgets.QLabel()
-        status.setTextFormat(QtCore.Qt.PlainText)
-        status.setWordWrap(True)
-        preview.status_changed.connect(status.setText)
-        layout.addWidget(status)
-        close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
-        close.rejected.connect(dialog.reject)
-        layout.addWidget(close)
-        self._turn_dialog = dialog
-        try:
-            preview.request(first, turn_to=second)
-            dialog.exec()
-        finally:
-            self._turn_dialog = None
-            if not preview.shutdown():
-                self.status.setText("Could not release the page turn preview.")
-            dialog.deleteLater()
-
-    def _session_changed(self, event):
-        if (event.kind == "project_replaced" and event.session_id == self.session.session_id
-                and self._turn_dialog is not None):
-            self._turn_dialog.reject()
-        super()._session_changed(event)
-
-    @staticmethod
-    def _type_note(page):
-        if page is None:
-            return ""
-        from message_format import message_plain_text
-
-        active = page["message"]
-        message = active if active is not None else page["recovery"].get("inactive_message")
-        if message is None or not (message_plain_text(message["html"]).strip() or re.search(r"<img\b", message["html"], re.I)):
-            return ""
-        return ("Changing page type hides this message." if active is not None
-                else "Message hidden. Choose Letter to show it.")
-
     def refresh_cards(self):
         offset = self.page_list.horizontalScrollBar().value() if self._grid_ready else 0
         selected = self.session.selected_page_id
@@ -671,10 +587,6 @@ class ImageTab(_ImagesWorkspace):
                              if page["id"] == selected), None)
         self._selection_label.setText(f"Page {selected_row+1} of {len(pages)}"
                                       if selected_row is not None else "Select a page")
-        self.preview_turn_button.setEnabled(selected_row is not None and len(pages) > 1)
-        note = self._type_note(pages[selected_row] if selected_row is not None else None)
-        self.type_note.setText(note)
-        self.type_note.setVisible(bool(note))
         self._deletion_notice.setVisible(bool(self._undo))
         for row, page in enumerate(pages):
             item = self.page_list.item(row)
@@ -738,7 +650,6 @@ class ImageTab(_ImagesWorkspace):
         for button, rect in (
             (self.up_button, QtCore.QRect(bounds.left()+4, artwork.center().y()-22, 28, 44)),
             (self.down_button, QtCore.QRect(bounds.right()-31, artwork.center().y()-22, 28, 44)),
-            (self.page_actions_button, QtCore.QRect(bounds.right()-60, bounds.top()+21, 30, 27)),
         ):
             button.setGeometry(rect)
             button.setVisible(item is not None and viewport.contains(rect))

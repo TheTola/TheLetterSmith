@@ -467,7 +467,7 @@ class NamedTextStyleEditorTests(unittest.TestCase):
         editor._update_named_style("title")
         self.assertEqual(editor.named_styles.active_set.get("title").font_family, "Arial")
 
-    def test_autosave_waits_for_significant_net_changes_and_manual_save_is_always_allowed(self) -> None:
+    def test_autosave_saves_small_edits_once_and_manual_save_remains_available(self) -> None:
         editor = self._editor('<p>Kassi</p>')
         with (mock.patch.object(type(editor.project_state), 'is_project_ready', new_callable=mock.PropertyMock, return_value=True),
               mock.patch.object(editor.project_save_service, 'save_message') as save,
@@ -477,12 +477,18 @@ class NamedTextStyleEditorTests(unittest.TestCase):
             original = editor._prepared_html()
             self._select(editor, 0, 5)
             editor.editor.insertPlainText('KASSI')
-            self.assertEqual(editor._autosave_timer.interval(), 300000)
+            self.assertTrue(editor._autosave_timer.isSingleShot())
             editor._autosave_now()
-            save.assert_not_called()
+            save.assert_called_once()
+            self.assertIn("KASSI", save.call_args.args[0])
+            self.assertEqual(save.call_args.kwargs["reason"], "autosave")
+            editor._autosave_now()
+            self.assertEqual(save.call_count, 1)
             editor.editor.undo()
             editor._autosave_now()
-            save.assert_not_called()
+            self.assertEqual(save.call_count, 2)
+            self.assertEqual(save.call_args.args[0], original)
+            save.reset_mock()
             self.assertTrue(editor._save_document())
             self.assertTrue(editor.btn_save.isEnabled())
             self.assertTrue(editor._save_document())
@@ -496,6 +502,24 @@ class NamedTextStyleEditorTests(unittest.TestCase):
             self.assertEqual(save.call_args.kwargs['reason'], 'autosave')
             editor._autosave_now()
             self.assertEqual(save.call_count, 1)
+
+    def test_editor_close_saves_pending_edits_and_stays_open_on_failure(self) -> None:
+        editor = self._editor("<p>Draft</p>")
+        editor.show()
+        editor.editor.insertPlainText("Last edit ")
+        with (mock.patch.object(editor.project_save_service, "save_message", side_effect=OSError("disk full")) as save,
+              mock.patch.object(editor, "_sync_message_assets"),
+              mock.patch("Editor.show_lettersmith_message") as warning,
+              mock.patch("Editor.LetterSmithConfirmationDialog") as confirmation):
+            editor._request_close()
+            warning.assert_called_once()
+            self.assertTrue(editor.isVisible())
+            self.assertIn("Last edit", editor.editor.toPlainText())
+            save.side_effect = None
+            editor._request_close()
+            self.assertFalse(editor.isVisible())
+            self.assertIn("Last edit", save.call_args.args[0])
+            confirmation.assert_not_called()
 
     def test_save_is_complete_and_loading_is_independent(self) -> None:
         editor = self._editor()

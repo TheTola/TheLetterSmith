@@ -798,7 +798,10 @@ class PromptWriterPanel(_PromptWriterPanel):
             self._refresh_live_prompts()
 
     def _refresh_live_prompts(self, page_ids=None, *, update_editors=True):
-        if self._live_refreshing or self._generation_in_progress or self.session.is_restoring:
+        state = getattr(self._host, 'project_state', None)
+        if (self._live_refreshing or self._generation_in_progress or self.session.is_restoring
+                or (state is not None and (not state.is_project_ready
+                                           or state.identity.project_id != self.session.project.project_id))):
             return
         project = self.session.project
         ids = set(page_ids) if page_ids is not None else {page['id'] for page in project.pages}

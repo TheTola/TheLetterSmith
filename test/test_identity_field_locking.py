@@ -527,6 +527,24 @@ class IdentityFieldLockingTests(unittest.TestCase):
             message.deleteLater()
             self.app.processEvents()
 
+    def test_failed_details_save_keeps_pending_values_for_the_next_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project_state = ProjectStateController(root)
+            project_state.initialize()
+            project_state.establish_project("Original Recipient")
+            message = MessageTab(str(root), project_state=project_state)
+            self.addCleanup(message.deleteLater)
+
+            message.title_input.setText("Pending title")
+            with mock.patch.object(message.settings_store, "update_fields", side_effect=OSError("write failed")):
+                self.assertFalse(message.flush_pending_details())
+                self.assertFalse(message.flush_pending_details())
+            self.assertEqual(message.title_input.text(), "Pending title")
+            self.assertNotEqual(message.settings_store.snapshot().get("recipient_title"), "Pending title")
+            self.assertTrue(message.flush_pending_details())
+            self.assertEqual(message.settings_store.snapshot()["recipient_title"], "Pending title")
+
     def test_protected_message_render_does_not_resolve_or_copy_autosave(self) -> None:
         service = mock.Mock()
         service.is_test_recipient.return_value = False
@@ -628,6 +646,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
             _autosave_pool=object(),
             _autosave_active_revision=None,
             _autosave_pending_revision=None,
+            project_lifecycle=types.SimpleNamespace(busy=False),
             _start_project_autosave=mock.Mock(),
         )
 
@@ -635,7 +654,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
 
         harness._start_project_autosave.assert_called_once_with(dirty.revision)
         service.save_workspace_snapshot.assert_not_called()
-        self.assertEqual(note, "Project autosave started.")
+        self.assertEqual(note, "")
 
     def test_completed_autosave_coalesces_a_newer_dirty_revision(self) -> None:
         dirty = ProjectDirtyController()
@@ -643,7 +662,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
         first_revision = dirty.revision
         dirty.mark_changed("newer")
         latest_revision = dirty.revision
-        task = types.SimpleNamespace(error="", destination="saved", session_id="current")
+        task = types.SimpleNamespace(error="", destination="saved", session_id="current", has_deferred_snapshot=True)
         harness = types.SimpleNamespace(
             _autosave_active_revision=first_revision,
             _autosave_pending_revision=None,
@@ -653,7 +672,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
             _shutdown_complete=False,
             project_dirty=dirty,
             project_save_service=mock.Mock(),
-            _start_project_autosave=mock.Mock(),
+            _project_autosave_timer=mock.Mock(),
             status=mock.Mock(),
         )
 
@@ -663,7 +682,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
             "saved",
         )
 
-        harness._start_project_autosave.assert_called_once_with(latest_revision)
+        harness._project_autosave_timer.start.assert_called_once_with()
         self.assertTrue(dirty.is_dirty)
         harness.status.assert_not_called()
 
@@ -756,8 +775,8 @@ class IdentityFieldLockingTests(unittest.TestCase):
         latest_revision = dirty.revision
         service = mock.Mock()
         service.is_test_recipient.return_value = False
-        first_task = types.SimpleNamespace(error="", destination="first")
-        latest_task = types.SimpleNamespace(error="", destination="latest")
+        first_task = types.SimpleNamespace(error="", destination="first", has_deferred_snapshot=True)
+        latest_task = types.SimpleNamespace(error="", destination="latest", has_deferred_snapshot=True)
         harness = types.SimpleNamespace(
             _autosave_pool=types.SimpleNamespace(
                 waitForDone=mock.Mock(return_value=True)
@@ -767,6 +786,7 @@ class IdentityFieldLockingTests(unittest.TestCase):
             _autosave_tasks={first_revision: first_task},
             project_save_service=service,
             project_dirty=dirty,
+            project_state=types.SimpleNamespace(is_project_ready=True),
             forge_tab=types.SimpleNamespace(
                 is_protected_project=lambda: False
             ),

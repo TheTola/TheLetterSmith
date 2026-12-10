@@ -375,7 +375,8 @@ def validate_document_style_state(
     canonical_blocks: list[dict[str, object]] = []
     total_spans = 0
     for block_index, block in enumerate(blocks):
-        if not isinstance(block, Mapping) or set(block) != {"style", "overrides"}:
+        if (not isinstance(block, Mapping)
+                or set(block) - {"recipients"} != {"style", "overrides"}):
             raise InvalidStyleSetError("Malformed document style block")
         style = block["style"]
         if style is not None and style not in STYLE_KEYS:
@@ -425,7 +426,21 @@ def validate_document_style_state(
                     "mask": [name for name in STYLE_PROPERTIES if name in mask],
                 }
             )
-        canonical_blocks.append({"style": style, "overrides": canonical_spans})
+        canonical = {"style": style, "overrides": canonical_spans}
+        recipients = block.get("recipients", [])
+        if not isinstance(recipients, list) or len(recipients) > block_length:
+            raise InvalidStyleSetError("Malformed recipient fields")
+        last = 0
+        for field in recipients:
+            if not isinstance(field, Mapping) or set(field) != {"start", "end", "name"}:
+                raise InvalidStyleSetError("Malformed recipient field")
+            start, end, name = field["start"], field["end"], field["name"]
+            if (type(start) is not int or type(end) is not int or not last <= start < end <= block_length
+                    or not isinstance(name, str) or len(name.encode("utf-16-le", errors="surrogatepass")) != 2 * (end - start)):
+                raise InvalidStyleSetError("Invalid recipient field")
+            canonical.setdefault("recipients", []).append({"start": start, "end": end, "name": name})
+            last = end
+        canonical_blocks.append(canonical)
     return {
         "schema_version": DOCUMENT_STYLE_SCHEMA_VERSION,
         "definitions": definitions.to_dict(),

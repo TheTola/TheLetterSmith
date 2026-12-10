@@ -1,3 +1,4 @@
+import hashlib
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -7,6 +8,7 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
+import zipfile
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from shiboken6 import delete
@@ -53,8 +55,7 @@ class ProofreadingTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.service = LanguageService(Path(self.directory.name))
         self.grammar = _Grammar()
-        self.module = types.SimpleNamespace(get_grammar_service=lambda: self.grammar,
-                                            open_setup=mock.Mock())
+        self.module = types.SimpleNamespace(get_grammar_service=lambda: self.grammar)
         self.patch = mock.patch.dict(sys.modules, {"language_ai": self.module})
         self.patch.start()
         self.editors = []
@@ -292,6 +293,62 @@ class GrammarProtectionTests(unittest.TestCase):
                                     ("Photo \ufffc here.", "Photo here.")):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 validate_result(source, replacement)
+
+
+class WritingModelPreparationTests(unittest.TestCase):
+    def setUp(self):
+        import language_model_setup as setup
+        import language_runtime as runtime
+
+        self.setup = setup
+        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(self.temp).resolve()
+        weights = {runtime.MODEL: b"known language weights", runtime.PROJECTOR: b"known projector"}
+        self.engine = b"known engine"
+        self.project = self.root / "local-models"
+        self.project.mkdir()
+        for name, content in weights.items():
+            (self.project / name).write_bytes(content)
+        hashes = {name: hashlib.sha256(content).hexdigest() for name, content in weights.items()}
+        runtime_manifest = {"llama-server.exe": hashlib.sha256(self.engine).hexdigest()}
+        self.enterContext(mock.patch.dict(runtime.MODEL_HASHES, hashes))
+        self.enterContext(mock.patch.object(runtime, "runtime_hashes", return_value=runtime_manifest))
+        self.enterContext(mock.patch.object(setup, "runtime_hashes", return_value=runtime_manifest))
+
+    def test_reuses_pack_from_packaged_windows_cache(self):
+        packaged = (self.root / "AppData/Local/Packages/Host_1/LocalCache/Roaming"
+                    / "HoloDesk/offline_models/notes")
+        packaged.parent.mkdir(parents=True)
+        self.project.rename(packaged)
+        (packaged / "runtime").mkdir()
+        (packaged / "runtime/llama-server.exe").write_bytes(self.engine)
+        managed = self.root / "managed"
+        with mock.patch.object(Path, "home", return_value=self.root), mock.patch.object(self.setup, "download") as download:
+            result = self.setup.prepare_writing_model(managed)
+        self.assertEqual(result.model.parent, packaged)
+        self.assertEqual(result.projector.parent, packaged)
+        self.assertEqual(result.runtime, packaged / "runtime")
+        self.assertFalse(managed.exists())
+        download.assert_not_called()
+
+    def test_repairs_interrupted_engine_install_without_copying_weights(self):
+        managed = self.root / "managed"
+        (managed / "runtime").mkdir(parents=True)
+        (managed / "runtime/foreign.dll").write_bytes(b"old unverified file")
+        (managed / "runtime.staging").mkdir()
+
+        def supply_engine(target, *_args, **_kwargs):
+            with zipfile.ZipFile(target, "w") as archive:
+                archive.writestr("llama-server.exe", self.engine)
+
+        with mock.patch.object(self.setup, "download", side_effect=supply_engine) as download:
+            result = self.setup.prepare_writing_model(managed, selected=str(self.project), isolated=True)
+            self.assertEqual(result, self.setup.prepare_writing_model(managed, selected=str(self.project), isolated=True))
+        self.assertEqual(result.model.parent, self.project)
+        self.assertEqual(result.projector.parent, self.project)
+        self.assertEqual(result.runtime, managed / "runtime")
+        self.assertEqual({path.name for path in result.runtime.iterdir()}, {"llama-server.exe"})
+        self.assertEqual([call.args[0].name for call in download.call_args_list], ["runtime.zip"])
 
 
 if __name__ == "__main__":

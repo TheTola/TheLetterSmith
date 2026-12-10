@@ -19,6 +19,7 @@ from PySide6.QtWebEngineCore import QWebEngineScript
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from page_layout import DEFAULT_PAGES, LetterPage
+from page_turn import page_turn_colors_css
 from Template import TEMPLATE_CSS, TEMPLATE_HTML, TEMPLATE_JS, template_for_pages, template_for_project_pages
 
 
@@ -76,7 +77,8 @@ class PageViewerTests(unittest.TestCase):
             if initial_muted is not None:
                 shell = shell.replace('<body>', f'<body data-initial-muted="{str(initial_muted).lower()}" data-playback-id="{root.name}">')
             (root / "index.html").write_text(template_for_project_pages(pages, template_html=shell, transition=transition), encoding="utf-8")
-            (root / "styles.css").write_text(TEMPLATE_CSS, encoding="utf-8")
+            turn_css = page_turn_colors_css([root / page["source"] for page in pages])
+            (root / "styles.css").write_text(f"{TEMPLATE_CSS}\n{turn_css}\n", encoding="utf-8")
             (root / "script.js").write_text(TEMPLATE_JS, encoding="utf-8")
             with self.output_view(root / "index.html", reduced_motion=reduced_motion, phone=phone):
                 yield root
@@ -197,13 +199,26 @@ class PageViewerTests(unittest.TestCase):
                             screenshots = Path(profile) / "viewer-screenshots"
                             screenshots.mkdir(parents=True, exist_ok=True)
                             self.assertTrue(self.view.grab().save(str(screenshots / f"{page_id}-{mode}.png")))
+                self.js("document.querySelector('.text-wall.is-open .close-text').click(); return true;")
+                self.wait_for("return document.getElementById('open-text').classList.contains('is-visible');")
+                self.assertTrue(self.js("""
+                    const show = document.getElementById('open-text');
+                    const button = show.getBoundingClientRect();
+                    const next = document.getElementById('next').getBoundingClientRect();
+                    return show.textContent === 'Show Message' && button.top > next.bottom
+                        && Math.abs(button.left + button.width / 2 - next.left - next.width / 2) < 1
+                        && button.width >= next.width && getComputedStyle(show).borderRadius !== '50%';
+                """))
+                self.js("document.getElementById('open-text').click(); return true;")
+                self.wait_for("return !!document.querySelector('.text-wall.is-open');")
                 self.js("LetterSmithViewer.goToPage('ending'); return true;")
                 self.wait_for("return !document.getElementById('next').disabled;")
                 self.js("document.getElementById('next').click(); return true;")
                 self.wait_for("return LetterSmithViewer.currentPageId() === 'art';")
-                self.assertEqual(self.js("return document.getElementById('page-indicator').textContent;"), "Page 4 of 5 — Artwork")
+                self.assertEqual(self.js("return document.getElementById('page-status').textContent;"), "Page 4 of 5 — Artwork")
+                self.assertTrue(self.js("return document.getElementById('page-status').offsetWidth === 1;"))
                 self.assertEqual(self.js("return document.querySelectorAll('.text-wall.is-open').length;"), 0)
-                self.assertTrue(self.js("return !document.getElementById('page-selector');"))
+                self.assertTrue(self.js("return !document.getElementById('page-navigation');"))
                 self.assertTrue(self.js("return LetterSmithViewer.goToPage('cover');"))
                 self.wait_for("return LetterSmithViewer.currentPageId() === 'cover';")
                 self.assertFalse(self.js("return LetterSmithViewer.goToPage('deleted-page');"))
@@ -220,42 +235,44 @@ class PageViewerTests(unittest.TestCase):
                 const artwork = document.querySelector('.slide.active > img').getBoundingClientRect();
                 const prev = document.getElementById('prev').getBoundingClientRect();
                 const next = document.getElementById('next').getBoundingClientRect();
+                const sound = document.getElementById('volume-icon').getBoundingClientRect();
                 return innerWidth === 390 && Math.abs(artwork.left + artwork.width / 2 - 195) < 1
                     && Math.abs(artwork.top + artwork.height / 2 - 422) < 1
-                    && artwork.left - prev.right > 0 && artwork.left - prev.right < 14
-                    && next.left - artwork.right > 0 && next.left - artwork.right < 14;
+                    && artwork.left > prev.right && next.left > artwork.right
+                    && Math.abs(prev.top - next.top) < 1 && prev.width === next.width
+                    && Math.abs(sound.left + sound.width / 2 - next.left - next.width / 2) < 1
+                    && sound.bottom < next.top;
             """)
-            self.assertTrue(self.js("""
-                const artwork = document.querySelector('.slide.active > img');
-                const fittedWidth = artwork.getBoundingClientRect().width;
-                const zoom = document.querySelector('[aria-label="Zoom in"]');
-                zoom.click();
-                const magnified = artwork.getBoundingClientRect().width > fittedWidth;
-                document.querySelector('[aria-label="Reset zoom"]').click();
-                const reset = artwork.getBoundingClientRect().width === fittedWidth;
-                zoom.click();
-                return magnified && reset && artwork.classList.contains('artwork-zoomed');
-            """))
+            self.assertTrue(self.js("return !document.querySelector('#desktop-zoom-controls, #page-indicator, #page-navigation');"))
             self.js("document.getElementById('next').click(); return true;")
             self.wait_for("return LetterSmithViewer.currentPageId() === 'last';")
-            self.assertTrue(self.js("return !document.querySelector('.artwork-zoomed');"))
             self.assertTrue(self.js("return document.getElementById('next').disabled;"))
-            self.assertEqual(self.js("return document.getElementById('page-indicator').textContent;"), "Page 2 of 2 — Last")
 
     def test_classic_page_turn_opens_a_spread_and_can_reverse(self):
         pages = [
             {"id": "cover", "type": "cover", "name": "Cover", "source": "gallery/pages/cover.png", "color": "#804040"},
             {"id": "inside", "type": "illustration", "name": "Inside", "source": "gallery/pages/inside.png", "color": "#204060"},
+            {"id": "end", "type": "end_page", "source": "gallery/pages/end.png", "color": "#206040"},
         ]
+        def next_with_lining(start_page, color_property):
+            return self.js(f"""
+                const colors = [];
+                const addColorStop = CanvasGradient.prototype.addColorStop;
+                CanvasGradient.prototype.addColorStop = function (offset, color) {{
+                    colors.push(color);
+                    return addColorStop.call(this, offset, color);
+                }};
+                try {{ document.getElementById('next').click(); }}
+                finally {{ CanvasGradient.prototype.addColorStop = addColorStop; }}
+                const stage = document.getElementById('slideshow');
+                const tint = getComputedStyle(stage).getPropertyValue('{color_property}').trim();
+                return colors[0] === `rgb(${{tint}})` && !document.getElementById('turn').hidden
+                    && stage.getAttribute('aria-busy') === 'true'
+                    && document.getElementById('next').disabled
+                    && LetterSmithViewer.currentPageId() === '{start_page}';
+            """)
         with self.canonical_view(pages, reduced_motion=False, seed_sfx=True):
-            self.assertTrue(self.js("""
-                document.getElementById('next').click();
-                return !document.getElementById('turn').hidden
-                  && document.getElementById('slideshow').getAttribute('aria-busy') === 'true'
-                  && document.getElementById('next').disabled
-                  && !document.getElementById('page-selector')
-                  && LetterSmithViewer.currentPageId() === 'cover';
-            """))
+            self.assertTrue(next_with_lining("cover", "--cover-turn-rgb"))
             self.assertRegex(self.js("return viewerAudio.at(-1).src;"), r"/transitions/classic/flip(?:[1-9]|10)\.mp3$")
             self.wait_for("""
                 const canvas = document.getElementById('turn');
@@ -281,6 +298,9 @@ class PageViewerTests(unittest.TestCase):
             """))
             self.wait_for("return LetterSmithViewer.currentPageId() === 'cover' && !document.getElementById('next').disabled;")
             self.assertTrue(self.js("return document.getElementById('turn').hidden;"))
+            self.assertTrue(self.js("return LetterSmithViewer.goToPage('inside');"))
+            self.assertTrue(next_with_lining("inside", "--page-turn-rgb"))
+            self.wait_for("return LetterSmithViewer.currentPageId() === 'end' && document.getElementById('turn').hidden;")
 
     def test_letter_transition_plays_on_every_page_boundary(self):
         pages = [
@@ -314,7 +334,7 @@ class PageViewerTests(unittest.TestCase):
                             const canvas = document.getElementById('turn');
                             if (canvas.hidden) return false;
                             const paint = canvas.getContext('2d');
-                            const hiddenControls = ['restart-button', 'fullscreen-button', 'page-navigation']
+                            const hiddenControls = ['restart-button', 'fullscreen-button', 'volume-control']
                                 .every(id => getComputedStyle(document.getElementById(id)).visibility === 'hidden');
                             return hiddenControls && [paint.getImageData(10, 10, 1, 1),
                                 paint.getImageData(canvas.width / 2, canvas.height / 2, 1, 1)]
@@ -460,7 +480,8 @@ class PageViewerTests(unittest.TestCase):
                 const sound = document.getElementById('volume-icon');
                 const settings = document.getElementById(sound.getAttribute('aria-controls'));
                 const actions = document.getElementById('viewer-actions');
-                return actions.contains(sound) && actions.contains(document.getElementById('fullscreen-button'))
+                return !actions.contains(sound) && sound.textContent.trim() === ''
+                    && actions.contains(document.getElementById('fullscreen-button'))
                     && settings.hidden && settings.contains(document.getElementById('mute-button'))
                     && settings.contains(document.getElementById('volume-slider'));
             """))
@@ -611,6 +632,7 @@ class PageViewerTests(unittest.TestCase):
             shell._shutdown_in_progress = False
             shell._shutdown_complete = False
             shell._update_forge_preview_zoom = lambda: None
+            shell._sync_forge_preview_audio = lambda: None
             shell._set_forge_preview_visible = lambda visible: Nexus._set_forge_preview_visible(shell, visible)
             Nexus._forge_preview_loaded(shell, True)
             self.js("document.getElementById('bg-music').dispatchEvent(new Event('ended')); return true;")

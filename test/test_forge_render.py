@@ -17,12 +17,14 @@ from PIL import Image
 from PySide6.QtWidgets import QApplication
 
 import generate
+from curtain_color import curtain_variant_rgbs
 from forge_render import (DISPLAY_MANIFEST, RenderValidationError, StaleRenderError,
                           build_render_to, capture_render, copy_display_output,
                           generate_render, export_render, render_is_current, validate_render)
 from project_model import create_project, MAX_PAGES, ProjectModel
 from project_repository import ProjectRepository
 from project_session import ProjectSession, get_project_session, release_project_session
+from settings_store import CURTAIN_STYLE_NORMAL_DARK
 from test_project_model import five_page_project, canvas_layout
 
 
@@ -142,6 +144,10 @@ class ForgeRenderTests(unittest.TestCase):
 
     def test_real_five_pages_order_messages_reorder_and_repository_reload(self):
         output = self.build()
+        before_turn_css = (output / "styles.css").read_text(encoding="utf-8")
+        cover_rgb = curtain_variant_rgbs(self.root / self.project.pages[0]["artwork"]["asset"])[CURTAIN_STYLE_NORMAL_DARK]
+        self.assertIn("--cover-turn-rgb:" + ",".join(map(str, cover_rgb)), before_turn_css)
+        self.assertIn("--page-turn-rgb:212,202,224", before_turn_css)
         content = (output / "index.html").read_text(encoding="utf-8")
         sections = re.findall(r'<section class="slide.*?</section>', content, re.DOTALL)
         self.assertEqual(len(sections), 5)
@@ -157,12 +163,17 @@ class ForgeRenderTests(unittest.TestCase):
         self.assertEqual(len(set(re.findall(r'<section[^>]+id="([^"]+)"', content))), 5)
         order = [page["id"] for page in self.project.pages]
         order[1], order[3] = order[3], order[1]
+        order[0], order[4] = order[4], order[0]
         self.project.reorder_pages(order)
         repository = ProjectRepository(self.root / "saved")
         repository.save(self.project, asset_root=self.root)
         restored = repository.load()
         self.session.replace(restored.project, asset_root=restored.asset_root)
         second = self.build("reordered")
+        after_turn_css = (second / "styles.css").read_text(encoding="utf-8")
+        cover_rgb = curtain_variant_rgbs(restored.asset_root / self.session.project.pages[0]["artwork"]["asset"])[CURTAIN_STYLE_NORMAL_DARK]
+        self.assertIn("--cover-turn-rgb:" + ",".join(map(str, cover_rgb)), after_turn_css)
+        self.assertIn("--page-turn-rgb:199,202,224", after_turn_css)
         overlays = re.findall(r'<div class="text-wall".*?</div>\s*</div>', (second / "index.html").read_text(encoding="utf-8"), re.DOTALL)
         self.assertIn("Message B", overlays[0])
         self.assertIn("Message A", overlays[1])
@@ -434,6 +445,12 @@ class ForgeRenderTests(unittest.TestCase):
         self.assertEqual(content.count('id="bg-music"'), 1)
         self.assertEqual(content.count('id="bg-music-standby"'), 1)
         self.assertIn("750", content)
+        self.assertIn("const INITIAL_VOLUME = 23;", content)
+        self.assertIn("const INITIAL_MUTED = false;", content)
+        self.project.update_project_data("sound", {"volume": 80})
+        self.assertIn("const INITIAL_VOLUME = 80;", (self.build(name="louder") / "index.html").read_text())
+        self.project.update_project_data("sound", {"muted": True})
+        self.assertIn("const INITIAL_VOLUME = 0;", (self.build(name="silent") / "index.html").read_text())
 
     def test_immutable_and_external_change_fingerprints_ignore_prompt_recovery(self):
         render = capture_render(self.session)
@@ -564,10 +581,16 @@ class ForgeRenderTests(unittest.TestCase):
             self.skipTest("Required installed fixture fonts unavailable")
         for index, family in ((1, "Arial"), (3, "Times New Roman")):
             page = self.project.pages[index]
-            self.project.update_message(page["id"], {**page["message"], "html": f'<p style="font-family:{family}">{family}</p>'})
+            message = (f'<html><body style="font-family:{family}"><p>{family}</p></body></html>'
+                       if index == 1 else f'<p style="font-family:{family}">{family}</p>')
+            self.project.update_message(page["id"], {**page["message"], "html": message})
         output = self.build()
         state = json.loads((output / generate.BUILD_STATE_FILE).read_text())
-        self.assertEqual(set(state["font_export"]["embedded"]), {"Arial", "Times New Roman"})
+        expected = {"Arial", "Times New Roman"}
+        if inspect_font_family(self.root, "Papyrus").faces:
+            expected.add("Papyrus")
+            self.assertIn("--font-message-default:", (output / "styles.css").read_text())
+        self.assertEqual(set(state["font_export"]["embedded"]), expected)
         self.assertEqual(len(state["font_export"]["files"]), len(list((output / "gallery/fonts").iterdir())))
         content = (output / "index.html").read_text()
         self.assertIn("LetterSmithFont1", content)

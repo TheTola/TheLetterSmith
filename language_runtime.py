@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 import hashlib
 import http.client
 import json
@@ -26,6 +27,27 @@ class Cancelled(Exception):
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class ModelFiles:
+    model: Path
+    projector: Path
+    runtime: Path
+
+    @classmethod
+    def from_directory(cls, directory: Path) -> ModelFiles:
+        return cls(directory / MODEL, directory / PROJECTOR, directory / "runtime")
+
+    def payload(self) -> dict[str, str]:
+        return {"model": str(self.model), "projector": str(self.projector), "runtime": str(self.runtime)}
+
+    @classmethod
+    def from_payload(cls, payload) -> ModelFiles:
+        if (not isinstance(payload, dict) or set(payload) != {"model", "projector", "runtime"}
+                or any(not isinstance(path, str) or not Path(path).is_absolute() for path in payload.values())):
+            raise ValueError("Invalid writing model paths")
+        return cls(**{key: Path(path) for key, path in payload.items()})
+
+
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -44,22 +66,37 @@ def runtime_hashes():
     return hashes
 
 
-def verify_pack(root: Path, cancelled=lambda: False) -> Path:
-    # Windows packaged-app redirection may resolve files into LocalCache while
-    # their apparent parent still resolves to Roaming. Anchor the actual pack.
-    root = (root / MODEL).resolve(strict=True).parent
+def verify_runtime(runtime: Path, cancelled=lambda: False) -> Path:
+    runtime = runtime.resolve(strict=True)
     trusted = runtime_hashes()
-    expected = {**MODEL_HASHES, **{f"runtime/{name}": digest for name, digest in trusted.items()}}
-    for name, expected_hash in expected.items():
+    for name, expected_hash in trusted.items():
         if cancelled():
             raise Cancelled()
-        path = (root / name).resolve(strict=True)
-        if not path.is_relative_to(root) or digest_file(path, cancelled) != expected_hash:
-            raise ValueError(f"Model pack verification failed: {name}")
+        path = (runtime / name).resolve(strict=True)
+        if not path.is_relative_to(runtime) or digest_file(path, cancelled) != expected_hash:
+            raise ValueError(f"Writing engine verification failed: {name}")
     # DLL search must not admit unverified libraries placed beside the executable.
-    for path in (root / "runtime").iterdir():
+    for path in runtime.iterdir():
         if path.suffix.lower() in {".exe", ".dll"} and path.name not in trusted:
             raise ValueError(f"Unrecognized runtime file: {path.name}")
+    return runtime
+
+
+def verify_model_files(files: ModelFiles, cancelled=lambda: False) -> ModelFiles:
+    model = files.model.resolve(strict=True)
+    projector = files.projector.resolve(strict=True)
+    for name, path in ((MODEL, model), (PROJECTOR, projector)):
+        if cancelled():
+            raise Cancelled()
+        if digest_file(path, cancelled) != MODEL_HASHES[name]:
+            raise ValueError(f"Model pack verification failed: {name}")
+    return ModelFiles(model, projector, verify_runtime(files.runtime, cancelled))
+
+
+def verify_pack(root: Path, cancelled=lambda: False) -> Path:
+    # A packaged Windows app may redirect the file to its physical LocalCache.
+    root = (root / MODEL).resolve(strict=True).parent
+    verify_model_files(ModelFiles.from_directory(root), cancelled)
     return root
 
 
@@ -72,24 +109,24 @@ class LocalRuntime:
     allowed_endpoints = frozenset({"/health", "/v1/chat/completions"})
     memory_limit = 16 * 1024**3
 
-    def __init__(self, pack: str | Path, *, device="auto", cancelled=lambda: False):
+    def __init__(self, pack: ModelFiles | str | Path, *, device="auto", cancelled=lambda: False):
         if device not in {"auto", "cpu", "Vulkan0", "Vulkan1", "Vulkan2"}:
             raise ValueError("Unsupported inference device")
-        self.pack, self.device, self.cancelled = Path(pack), device, cancelled
+        self.pack, self.device, self.cancelled = pack, device, cancelled
         self.process = self.job = None
         self.port = 0
         self.token = secrets.token_hex(32)
         self.stats = {"requests": 0, "failed_requests": 0, "starts": 0, "inference_seconds": 0.0, "startup_seconds": 0.0}
 
     def _verify_pack(self):
-        return verify_pack(self.pack, self.cancelled)
+        if isinstance(self.pack, ModelFiles):
+            return verify_model_files(self.pack, self.cancelled)
+        root = verify_pack(Path(self.pack), self.cancelled)
+        return ModelFiles.from_directory(root)
 
-    def _runtime_directory(self, root):
-        return root / "runtime"
-
-    def _command(self, root):
-        command = [str(root / "runtime" / "llama-server.exe"), "--model", str(root / MODEL),
-                   "--mmproj", str(root / PROJECTOR), "--offline", "--host", "127.0.0.1", "--port", str(self.port),
+    def _command(self, files):
+        command = [str(files.runtime / "llama-server.exe"), "--model", str(files.model),
+                   "--mmproj", str(files.projector), "--offline", "--host", "127.0.0.1", "--port", str(self.port),
                    "--api-key", self.token, "--no-webui", "--no-agent", "--no-webui-mcp-proxy",
                    "--cors-origins", "http://127.0.0.1", "--no-cors-credentials",
                    "--ctx-size", "8192", "--parallel", "1", "--image-max-tokens", "1536",
@@ -103,12 +140,12 @@ class LocalRuntime:
     def __enter__(self):
         from dictation_speech import ProcessJob, external_library_search
         started = time.monotonic()
-        root = self._verify_pack()
+        files = self._verify_pack()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        runtime = self._runtime_directory(root)
-        command = self._command(root)
+        runtime = files.runtime
+        command = self._command(files)
         # Do not inherit LLAMA_ARG_TOOLS, model URLs, proxies, MCP configuration,
         # loader overrides or remote-provider credentials from the host environment.
         environment = {key: value for key, value in os.environ.items()

@@ -86,13 +86,12 @@ class NewProjectDialog(QtWidgets.QDialog):
 
 
 class ProjectLifecycle(QtCore.QObject):
-    """One in-flight transition and one Save / Discard / Cancel decision."""
+    """Save the open draft before activating another project or exiting."""
     def __init__(self, window):
         super().__init__(window)
         self.window = window
         self.busy = False
         self._exit_token = None
-        self._discard = False
 
     def token(self):
         session = self.window.project_session
@@ -116,7 +115,7 @@ class ProjectLifecycle(QtCore.QObject):
             commands.setEnabled(not busy)
             commands.set_busy(busy)
 
-    def _begin(self):
+    def _begin(self, *, wait_for_autosave=False):
         window = self.window
         if self.busy or window._shutdown_complete or window._shutdown_in_progress:
             return False
@@ -127,7 +126,8 @@ class ProjectLifecycle(QtCore.QObject):
             modal.activateWindow()
             return False
         forge = getattr(window, "forge_tab", None)
-        if (forge is not None and forge.operation_in_progress) or window._autosave_active_revision is not None:
+        if ((forge is not None and forge.operation_in_progress)
+                or (window._autosave_active_revision is not None and not wait_for_autosave)):
             window.status("Finish the current project operation, then retry.")
             return False
         self._set_busy(True)
@@ -135,57 +135,55 @@ class ProjectLifecycle(QtCore.QObject):
 
     def _resolve(self, label, proceed):
         window = self.window
-        if not window.flush_project_edits():
-            self.finish()
-            return False
-        token = self.token()
-        self._discard = False
+        session_id = window.project_session.session_id
 
-        def guarded():
-            # Recheck pending fields as well as committed revision after worker/event waits.
-            if not window.flush_project_edits() or token != self.token():
-                window.status("New edits arrived. They remain open; retry the operation.")
-                self.finish()
-                return
-            try:
-                proceed()
-            except Exception as error:
-                retained = ("Your project is retained; retry when ready." if token[0] == self.token()[0] else
-                            "The new canonical project is recoverable. Reopen the application to restore its views.")
-                window.status(f"{label} stopped: {error}. {retained}")
-                self.finish()
-
-        if window.project_save_service.has_unsaved_editable_changes():
-            metadata = window.project_session.project.to_dict()["metadata"]
-            title = metadata.get("recipient_title") or metadata.get("title") or "Untitled Project"
-            choice = QtWidgets.QMessageBox.question(window, label,
-                f'Save changes to “{title}” before continuing?\nDiscard Changes keeps saved projects, recovery and libraries.',
-                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
-                QtWidgets.QMessageBox.Cancel)
-            if choice == QtWidgets.QMessageBox.Cancel:
+        def save_pending():
+            if not self.busy or window.project_session.session_id != session_id:
                 self.finish()
                 return False
-            if choice == QtWidgets.QMessageBox.Save:
-                # Even the recipient screen uses Saved Letters' actual save controller.
+            if window._autosave_active_revision is not None:
+                QtCore.QTimer.singleShot(50, self, save_pending)
+                return True
+            if not window.flush_project_edits():
+                self.finish()
+                return False
+            token = self.token()
+
+            def guarded():
+                if window.project_session.session_id != session_id or not window.flush_project_edits():
+                    self.finish()
+                    return False
+                if token != self.token():
+                    QtCore.QTimer.singleShot(0, self, save_pending)
+                    return True
+                try:
+                    proceed(save_pending)
+                    return True
+                except Exception as error:
+                    retained = ("Your project remains open." if session_id == window.project_session.session_id else
+                                "The new project is recoverable. Reopen LetterSmith to restore its views.")
+                    window.status(f"{label} stopped: {error}. {retained}")
+                    self.finish()
+                    return False
+
+            forge = getattr(window, "forge_tab", None)
+            if (window.project_state.is_project_ready and (forge is None or not forge.is_protected_project())
+                    and window.project_save_service.has_unsaved_editable_changes()):
                 def saved(current):
                     if not current:
                         self.finish()
-                    else:
-                        window.forge_tab._defer_until_idle(guarded)
+
                 try:
                     window._initialize_project_tabs()
-                    started = window.forge_tab.saved_projects.save(finished=saved)
+                    if window.forge_tab.saved_projects.save(after=guarded, finished=saved, automatic=True):
+                        return True
                 except Exception as error:
                     window.status(f"Save could not start: {error}. Your edits remain open.")
-                    self.finish()
-                    return False
-                if not started:
-                    self.finish()
-                    return False
-                return True
-            self._discard = True
-        guarded()
-        return True
+                self.finish()
+                return False
+            return guarded()
+
+        return save_pending()
 
     def command_save(self, *, reset=False):
         """Save, then optionally clear the workspace and hand off the finished letter."""
@@ -271,7 +269,7 @@ class ProjectLifecycle(QtCore.QObject):
             return False
 
     def new_project(self):
-        if not self._begin():
+        if not self._begin(wait_for_autosave=True):
             return False
         dialog = NewProjectDialog(self.window)
         try:
@@ -286,44 +284,34 @@ class ProjectLifecycle(QtCore.QObject):
         finally:
             dialog.deleteLater()
 
-        def activate():
+        def activate(retry):
             origin = self.token()
             if self.window._project_tabs_initialized:
                 self.window.prepare_for_project_reset()
+            if not self.window.flush_project_edits():
+                self.finish()
+                return
             if origin != self.token():
-                raise RuntimeError("New edits arrived while releasing media")
+                QtCore.QTimer.singleShot(0, self, retry)
+                return
             self.window.project_save_service.activate_new_project(candidate)
             self.window._show_new_project()
             self.finish()
         return self._resolve("New Project", activate)
 
     def open_saved(self, entry, *, revision=None, as_template=False):
-        if not self._begin():
+        if not self._begin(wait_for_autosave=True):
             return False
-        def open_candidate():
+        def open_candidate(retry):
             if not self.window.forge_tab.saved_projects._read_and_open(
-                    entry, finished=self.finish, revision=revision, as_template=as_template):
+                    entry, finished=self.finish, revision=revision, as_template=as_template, retry=retry):
                 self.finish()
         return self._resolve("Open Project", open_candidate)
 
     def request_exit(self):
-        if not self._begin():
+        if not self._begin(wait_for_autosave=True):
             return False
-        def close():
-            if self._discard:
-                prepared = self.window.project_save_service.prepare_discard_project()
-                origin = self.token()
-                if self.window._project_tabs_initialized:
-                    self.window.prepare_for_project_reset()
-                if origin != self.token():
-                    raise RuntimeError("New edits arrived while releasing media")
-                self.window.project_save_service.discard_active_changes(prepared)
-                if self.window._project_tabs_initialized:
-                    with self.window.project_session.restoring():
-                        self.window._refresh_restored_project()
-                    self.window._refresh_prompt_writer_after_restore()
-                    if self.window._project_view_restore_errors:
-                        raise RuntimeError("Views could not refresh after discarding; reopen the saved project")
+        def close(_retry):
             self._exit_token = self.token()
             # Qt suppresses recursive close() calls from inside closeEvent.
             QtCore.QTimer.singleShot(0, self.window.close)

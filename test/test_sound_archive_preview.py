@@ -125,8 +125,7 @@ class SoundArchivePreviewTests(unittest.TestCase):
                 tab.library.replace_records(records)
                 tab.library.changed.emit()
                 tab.volume.setValue(23)
-                tab.preview_controls.volume.setValue(19)
-                tab.preview_controls.mute.setChecked(True)
+                tab.set_preview_muted(True)
                 if state != "empty":
                     tab.project_sound.set_single("handoff-0")
                     if playlist:
@@ -240,7 +239,7 @@ class SoundArchivePreviewTests(unittest.TestCase):
                 self.assertEqual(source_changes.count(), 0)
                 self.assertEqual(tab.volume.value(), 23)
                 self.assertTrue(tab.player.is_muted())
-                self.assertAlmostEqual(tab.player.outputs[tab.player.active_slot].volume(), 0.19, places=2)
+                self.assertAlmostEqual(tab.player.outputs[tab.player.active_slot].volume(), 0.23, places=2)
 
     def test_archive_handoff_does_not_start_paused_stopped_or_missing_music(self) -> None:
         for state in ("paused", "stopped", "empty"):
@@ -815,7 +814,7 @@ class SoundArchivePreviewTests(unittest.TestCase):
                 dialog.preview_btn.click()
                 self._wait_for(lambda: dialog.preview_player.isPlaying(), "File preview did not start")
                 self.assertEqual(Path(dialog.preview_player.source().toLocalFile()), Path(path))
-                self.assertEqual(tab.project_sound.state.to_dict(), before)
+                self.assertEqual(tab.project_sound.state.to_dict(), {**before, "volume": 62})
                 import_music.assert_not_called()
                 dialog.choose_btn.click()
                 return dialog.result()
@@ -830,7 +829,7 @@ class SoundArchivePreviewTests(unittest.TestCase):
                 tab._open_music_selector(initial_source="files")
             self.assertEqual(browse.call_args.args[2], "C:/Users/Test/Downloads")
             import_music.assert_called_once_with([path])
-            self.assertEqual(tab.preview_controls.volume.value(), 62)
+            self.assertEqual(tab.volume.value(), 62)
             self.assertTrue(tab.player.is_muted())
 
 

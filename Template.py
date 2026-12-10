@@ -93,6 +93,7 @@ TEMPLATE_HTML = r"""
     <button id="next" class="nav-button" type="button" title="Next page" aria-label="Next page">
       <img src="gallery/controls/npage.png" alt="" aria-hidden="true">
     </button>
+    <span id="page-status" role="status" aria-live="polite"></span>
 
     <div id="viewer-actions" aria-label="Letter controls">
       <div id="viewer-actions-left">
@@ -305,8 +306,9 @@ body.stage-ready #slideshow{opacity:1;visibility:visible;pointer-events:auto}
 
 .text-wall{position:absolute;top:var(--control-rail);bottom:var(--bottom-control-rail);left:50%;width:min(var(--wall-max-width),calc(100% - (2 * var(--wall-gap))));height:fit-content;max-height:calc(100% - var(--control-rail) - var(--bottom-control-rail));margin:auto 0;overflow:auto;padding:var(--wall-frame-pad);border:1px solid var(--message-overlay-border);border-radius:var(--panel-radius);background:radial-gradient(ellipse at 50% 43%,rgba(var(--message-overlay-center-rgb),var(--message-overlay-surface-opacity)),rgba(var(--message-overlay-edge-rgb),var(--message-overlay-surface-opacity)));color:var(--message-ink);box-shadow:var(--message-overlay-shadow);z-index:105;opacity:0;visibility:hidden;pointer-events:none;transform:translateX(-50%) scale(.975);transform-origin:center;transition:opacity var(--motion-overlay),transform var(--motion-overlay),visibility 0s linear var(--duration-overlay);will-change:opacity,transform;isolation:isolate;scrollbar-width:thin;scrollbar-color:rgba(92,67,40,.52) rgba(0,0,0,.06)}
 .text-wall.is-open{opacity:1;visibility:visible;pointer-events:auto;transform:translateX(-50%) scale(1);transition:opacity var(--motion-overlay),transform var(--motion-overlay),visibility 0s}
+#letter-preview.ls-message-preview :is(#viewer-actions,#fullscreen-button,#prev,#next,#page-navigation,#volume-control,#phone-controls,#open-text,.hud-button-close,.close-text){display:none!important}
 .text-wall::before{content:"";position:absolute;inset:10px;border:1px solid var(--message-overlay-inner-border);border-radius:calc(var(--panel-radius) - 4px);pointer-events:none}
-.text-wall-content{position:relative;z-index:1;max-width:44rem;margin:0 auto;padding:var(--wall-block-pad) var(--wall-inline-pad);color:var(--message-ink);font-family:var(--font-letter);font-size:clamp(17px,1.25vw,20px);line-height:1.68;text-rendering:optimizeLegibility}
+.text-wall-content{position:relative;z-index:1;max-width:44rem;margin:0 auto;padding:var(--wall-block-pad) var(--wall-inline-pad);color:var(--message-ink);font-family:var(--font-message-default,Papyrus),var(--font-letter);font-size:clamp(17px,1.25vw,20px);line-height:1.68;text-rendering:optimizeLegibility}
 .text-wall-content,.text-wall-content *{max-width:100%;overflow-wrap:anywhere}
 .text-wall-content > :first-child{margin-top:0 !important}
 .text-wall-content > :last-child{margin-bottom:0 !important}
@@ -339,10 +341,11 @@ body.stage-ready #slideshow{opacity:1;visibility:visible;pointer-events:auto}
 #open-text:hover{transform:translateY(0) scale(1.05)}
 .close-text,#close-text{position:sticky;top:0;left:auto;bottom:auto;display:flex;margin:0 0 0 auto;width:var(--close-size);height:var(--close-size);border-radius:14px;font-size:clamp(24px,2.8vw,28px);line-height:1;z-index:3;transform:scale(.96)}
 #close-text.is-visible,.close-text.is-visible{transform:scale(1)}
-#page-navigation{position:absolute;left:50%;bottom:var(--corner-offset);transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:calc(100% - 220px);padding:6px 10px;border-radius:var(--panel-radius);background:rgba(14,14,18,.85);color:#fff;font:500 12px/1.4 var(--font-ui);z-index:106}
-#page-indicator{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#page-selector{max-width:130px;color:#fff;background:#25252b;border:1px solid #777;border-radius:4px;padding:4px}
-@media(max-width:520px){#page-navigation{bottom:calc(var(--bottom-control-rail) + 4px);max-width:calc(100% - 24px)}#page-selector{max-width:100px}}
+#page-navigation{position:absolute;left:50%;top:var(--corner-offset);transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:var(--panel-radius);background:rgba(14,14,18,.85);color:#fff;font:500 12px/1.4 var(--font-ui);z-index:106}
+#page-navigation:focus-within{outline:2px solid #fff}
+#page-navigation::after{content:"";width:5px;height:5px;border-right:1px solid;border-bottom:1px solid;transform:translateY(-2px) rotate(45deg);pointer-events:none}
+#page-selector{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+#page-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 #volume-control{position:absolute;right:var(--corner-offset);bottom:var(--corner-offset);display:flex;align-items:center;gap:10px;padding:6px;border:1px solid rgba(255,255,255,.08);border-radius:var(--pill-radius);background:rgba(42,46,54,.72);box-shadow:var(--hud-shadow);backdrop-filter:blur(10px);z-index:102;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(0);transition:opacity var(--motion-overlay),transform var(--motion-major),visibility 0s linear var(--duration-overlay)}
 body.stage-ready #volume-control{opacity:1;visibility:visible;pointer-events:auto;transition-delay:0s}
@@ -377,16 +380,11 @@ body.stage-ready #volume-control{opacity:1;visibility:visible;pointer-events:aut
   --phone-bottom:max(8px,env(safe-area-inset-bottom));
   --phone-left:max(8px,env(safe-area-inset-left));
   --phone-right:max(8px,env(safe-area-inset-right));
-  --phone-bar-height:52px;
-  --phone-actions-height:50px;
   --control-rail:calc(var(--phone-top) + 48px);
-  --bottom-control-rail:calc(var(--phone-bottom) + var(--phone-bar-height) + 6px);
+  --bottom-control-rail:var(--control-rail);
 }
 @supports (height:100dvh){#letter-preview.phone-viewer{height:100dvh}}
 :is(#phone-start-controls,#phone-controls)[hidden],.phone-viewer [hidden]{display:none !important}
-.phone-viewer .slide.phone-page-actions{--bottom-control-rail:calc(var(--phone-bottom) + var(--phone-bar-height) + var(--phone-actions-height) + 6px)}
-.phone-viewer .slide:not(.has-canvas) > img,.phone-viewer .canvas-bounds{left:var(--phone-left);right:var(--phone-right)}
-.phone-viewer .slide:not(.has-canvas) > img{max-width:calc(100% - var(--phone-left) - var(--phone-right))}
 .phone-viewer .slide > img{touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-drag:none}
 .phone-viewer :is(.hud-button,.nav-button,#page-selector){touch-action:manipulation}
 .phone-viewer #begin-button,.phone-viewer .slide.asset-failed::after{display:none}
@@ -397,7 +395,7 @@ body.stage-ready #volume-control{opacity:1;visibility:visible;pointer-events:aut
 }
 #phone-start-controls button{pointer-events:auto}
 #phone-start-over{grid-column:1 / -1;justify-self:center}
-.phone-viewer #phone-open,.phone-viewer #open-text,.phone-viewer #phone-finish{
+.phone-viewer #phone-open,.phone-viewer #phone-finish{
   border-color:rgba(155,255,251,.5);background:#142f3a;
 }
 .phone-viewer #viewer-actions{top:var(--phone-top);left:var(--phone-left)}
@@ -406,33 +404,21 @@ body.stage-ready #volume-control{opacity:1;visibility:visible;pointer-events:aut
 .phone-viewer #viewer-actions .viewer-action,.phone-viewer #fullscreen-button{
   width:auto;min-width:44px;height:44px;padding:0 12px;font:700 13px/1 var(--font-ui);white-space:nowrap;
 }
-#phone-controls{position:absolute;left:var(--phone-left);right:var(--phone-right);bottom:var(--phone-bottom);z-index:109;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
-#phone-page-actions,#phone-navigation{display:flex;align-items:center;justify-content:center;gap:6px;pointer-events:auto}
-#phone-navigation{height:var(--phone-bar-height);max-width:100%;padding:4px;border:1px solid var(--hud-border);border-radius:var(--pill-radius);background:#10141e;box-shadow:var(--hud-shadow);gap:4px}
-.phone-viewer #phone-navigation .nav-button{position:relative;inset:auto;transform:none;width:44px;height:44px;padding:6px}
-.phone-viewer #phone-navigation .nav-button img{width:100%;height:100%}
-.phone-viewer #slideshow.page-turning .nav-button{opacity:.35}
-.phone-viewer #page-navigation{position:relative;inset:auto;transform:none;max-width:none;min-width:62px;min-height:44px;justify-content:center;padding:0 6px;background:none;white-space:nowrap}
-.phone-viewer #page-navigation:focus-within{outline:2px solid #fff}
-.phone-viewer #page-navigation:has(#page-selector)::after{content:"";width:5px;height:5px;border-right:1px solid;border-bottom:1px solid;transform:translateY(-2px) rotate(45deg);pointer-events:none}
-.phone-viewer #page-selector{position:absolute;inset:0;width:100%;max-width:none;height:100%;opacity:0;cursor:pointer}
-.phone-viewer #volume-control,.phone-viewer #volume-control.slider-open{position:relative;inset:auto;transform:none;padding:0;border:0;background:none;box-shadow:none;backdrop-filter:none}
-.phone-viewer #volume-icon{width:44px;padding:0}
-.phone-viewer #volume-icon-img{width:30px;height:30px;padding:0}
-.phone-viewer #volume-slider{display:none}
-.phone-viewer #volume-control.slider-open #volume-slider{
-  display:block;position:absolute;right:0;bottom:calc(100% + var(--phone-actions-height) + 12px);
-  width:112px;height:24px;background:#29313d;box-shadow:0 0 0 8px #10141e;
+#phone-controls{position:absolute;left:var(--phone-left);right:var(--phone-right);top:var(--phone-top);z-index:109;display:flex;justify-content:center;gap:6px;pointer-events:none}
+#phone-page-actions,#phone-navigation{display:flex;align-items:center;pointer-events:auto}
+#phone-navigation:empty{display:none}
+@media (max-width:340px){
+  #letter-preview.phone-viewer{--control-rail:calc(var(--phone-top) + 96px)}
+  .phone-viewer #phone-controls{top:calc(var(--phone-top) + 48px)}
 }
-.phone-viewer #open-text{position:relative;inset:auto;transform:none}
-.phone-viewer #open-text:not(.is-visible){display:none}
+.phone-viewer #slideshow.page-turning .nav-button{opacity:.35}
+.phone-viewer #page-navigation{position:relative;inset:auto;transform:none;min-width:62px;min-height:44px;justify-content:center;padding:0 6px;border:1px solid var(--hud-border);white-space:nowrap}
 .phone-viewer #phone-finish:disabled{opacity:.5}
 .phone-viewer .phone-artwork-retry{position:absolute;inset:var(--control-rail) var(--phone-right) var(--bottom-control-rail) var(--phone-left);display:grid;place-items:center;pointer-events:none}
 .phone-viewer .phone-artwork-retry button{pointer-events:auto}
 .phone-viewer .slide:not(.active) .phone-artwork-retry{visibility:hidden}
-.phone-viewer[data-turn-effect="pixelate"] #phone-navigation :is(#page-navigation,#volume-control){visibility:visible}
 
-.phone-viewer.phone-reading :is(#phone-controls,#viewer-actions,#fullscreen-button,.phone-artwork-retry){display:none}
+.phone-viewer.phone-reading :is(#phone-controls,#viewer-actions,#fullscreen-button,#prev,#next,#volume-control,#open-text,.phone-artwork-retry){display:none}
 .phone-viewer .text-wall,.phone-viewer .text-wall.is-open{
   inset:0;z-index:200;display:flex;flex-direction:column;width:auto;height:auto;max-height:none;margin:0;
   padding:var(--phone-top) var(--phone-right) var(--phone-bottom) var(--phone-left);overflow:hidden;
@@ -452,7 +438,6 @@ body.stage-ready #volume-control{opacity:1;visibility:visible;pointer-events:aut
 .phone-viewer .text-wall-content table{table-layout:fixed;width:100% !important}
 
 @media (orientation:landscape) and (min-width:620px){
-  #letter-preview.phone-viewer{--phone-actions-height:0px}
   #phone-controls{flex-direction:row-reverse;justify-content:center}
 }
 """ + DESKTOP_VIEWER_CSS
@@ -479,9 +464,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const letterPreviewEl = document.getElementById('letter-preview');
   const userAgent = navigator.userAgent;
   const forgePreview = window.letterSmithForgePreview;
+  const messagePreview = window.letterSmithMessagePreview;
   // A narrow viewport or a touch screen can also belong to a desktop or tablet.
   const phoneViewer = forgePreview?.phone ?? (
-    !/\b(?:iPad|Tablet)\b/i.test(userAgent) && (
+    messagePreview ? messagePreview === 'portrait' : !/\b(?:iPad|Tablet)\b/i.test(userAgent) && (
       /\b(?:iPhone|iPod|Windows Phone)\b/i.test(userAgent) ||
       (/\bAndroid\b/i.test(userAgent) && (navigator.userAgentData?.mobile || /\bMobile\b/i.test(userAgent)))
     )
@@ -498,7 +484,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let wall         = legacyWall;
   let closeText    = document.getElementById('close-text');
   const openText   = document.getElementById('open-text');
-  let pageIndicator = document.getElementById('page-indicator');
+  const pageStatus = document.getElementById('page-status');
   const pageSelector = desktopViewer ? null : document.getElementById('page-selector');
   const phoneStartControls = document.getElementById('phone-start-controls');
   const phoneOpenBtn = document.getElementById('phone-open');
@@ -564,6 +550,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let wallRevealUnlockTimer = null;
   let slider = null;
   let desktopControls = null;
+  let sideControls = null;
   let stageReady = false;
   let introStarted = false;
   let titleBannerStarted = false;
@@ -757,27 +744,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (fullscreenBtn && !document.fullscreenEnabled) fullscreenBtn.hidden = true;
     slideshowEl.inert = true;
 
-    let pageNavigation = document.getElementById('page-navigation');
-    if (!pageNavigation){
-      pageNavigation = document.createElement('div');
-      pageNavigation.id = 'page-navigation';
-      pageIndicator = document.createElement('span');
-      pageIndicator.id = 'page-indicator';
-      pageIndicator.setAttribute('role', 'status');
-      pageIndicator.setAttribute('aria-live', 'polite');
-      pageNavigation.append(pageIndicator);
-    }
-    document.getElementById('phone-navigation').append(prevBtn, pageNavigation, nextBtn, muteBtn, volumeControl);
-    muteBtn.setAttribute('aria-label', 'Sound');
-    phonePageActions.prepend(openText);
-    openText.textContent = 'Read Message';
-    openText.title = 'Read Message';
-    openText.setAttribute('aria-label', 'Read message');
-    for (const [index, slide] of slides.entries()){
-      const message = messageWalls.find(item => item.dataset.pageId && item.dataset.pageId === slide.dataset.pageId) ||
-        (slide.dataset.pageType === 'wall' ? legacyWall : null);
-      slide.classList.toggle('phone-page-actions', index === TOTAL - 1 || hasWallMessage(message));
-    }
+    const navigation = document.getElementById('phone-navigation');
+    const pageNavigation = document.getElementById('page-navigation');
+    if (pageNavigation) navigation.append(pageNavigation);
     phoneControls.hidden = false;
     syncPhoneStartControls();
     installPhoneReader();
@@ -1211,7 +1180,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!slide || slide.classList.contains('asset-failed')) return;
     slide.classList.add('asset-failed');
     slide.dataset.fallbackLabel = img?.getAttribute('alt') || 'Page image unavailable';
-    desktopControls?.updateArtwork();
+    sideControls?.updateArtwork();
   }
 
   function installPhoneImageRetry(slide, img){
@@ -1515,7 +1484,7 @@ document.addEventListener('DOMContentLoaded', () => {
         message:`Page ${Number(slide.dataset.index) + 1} — ${slide.dataset.pageName}: Message continues in the scrollable text area.`,
         severity:'warning',feature:'messages',blocks_output:false,blocks_preview:false});
     }
-    desktopControls?.updateArtwork();
+    sideControls?.updateArtwork();
     desktopControls?.restorePosition();
     const changed = JSON.stringify(issues) !== JSON.stringify(layoutIssues);
     layoutIssues = issues;
@@ -1533,11 +1502,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function syncPageNavigation(){
     const slide = slides[idx];
     if (desktopViewer) slides.forEach((item) => setHiddenState(item, item !== slide));
-    if (pageIndicator && slide){
+    if (pageStatus && slide){
       const name = slide.dataset.pageName || slide.querySelector('img')?.alt || '';
-      const description = `Page ${idx + 1} of ${TOTAL}${name ? ' — ' + name : ''}`;
-      pageIndicator.textContent = phoneViewer ? `${idx + 1} / ${TOTAL}` : description;
-      if (phoneViewer) pageIndicator.setAttribute('aria-label', description);
+      pageStatus.textContent = `Page ${idx + 1} of ${TOTAL}${name ? ' — ' + name : ''}`;
     }
     if (pageSelector) pageSelector.value = String(idx);
   }
@@ -1550,9 +1517,10 @@ document.addEventListener('DOMContentLoaded', () => {
     setDisabled(prevBtn, locked || idx === 0);
     setDisabled(nextBtn, locked || idx === TOTAL - 1);
     if (pageSelector) setDisabled(pageSelector, locked);
-    desktopControls?.updateArtwork();
+    sideControls?.updateArtwork();
     if (phoneViewer){
       phoneFinish.hidden = !started || idx !== TOTAL - 1;
+      phonePageActions.hidden = phoneFinish.hidden;
       setDisabled(phoneFinish, locked);
     }
   }
@@ -1610,7 +1578,6 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function syncWallUI(){
     const hasMessage = hasWallMessage(wall) && isWallPage();
-    if (phoneViewer) phonePageActions.hidden = !hasMessage && idx !== TOTAL - 1;
     if (!hasMessage){
       clearWallRevealTimers();
       wallRevealLocked = false;
@@ -1670,7 +1637,6 @@ document.addEventListener('DOMContentLoaded', () => {
       if (phoneViewer) savePhoneProgress();
       return;
     }
-    desktopControls?.resetZoom();
     clearWallRevealTimers();
     wallRevealLocked = false;
     hideWallDuringRevealDelay();
@@ -1714,7 +1680,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!started || flipping || introControlsLocked || wallRevealLocked || phoneFinishing) return;
     const target = clamp(targetIndex, 0, TOTAL - 1);
     if (target === idx) return;
-    desktopControls?.resetZoom();
     const goingNext = target > idx;
     const currentSlide = slides[idx];
     const pageSlide = slides[Math.max(idx, target)];
@@ -1725,9 +1690,10 @@ document.addEventListener('DOMContentLoaded', () => {
       prepareImageAnimation(target);
       const leafIndex = Math.min(idx, target);
       const leafSlide = slides[leafIndex];
-      const isCover = leafSlide.dataset.pageType === 'cover' || leafIndex === 0;
+      const firstPage = leafIndex === 0;
+      const isCover = firstPage || leafSlide.dataset.pageType === 'cover';
       try{
-        frame = createPageTurn(turn, slideshowEl, slideImageEl(leafSlide), slideImageEl(pageSlide), isCover, letterTransition, [cLeft, cRight]);
+        frame = createPageTurn(turn, slideshowEl, slideImageEl(leafSlide), slideImageEl(pageSlide), isCover, letterTransition, [cLeft, cRight], firstPage);
         if (frame && !frame(goingNext ? 0 : 1)) frame = null;
       }catch(error){
         console.warn('Page turn could not start.', error);
@@ -1791,14 +1757,19 @@ document.addEventListener('DOMContentLoaded', () => {
     slider.setAttribute('aria-label', 'Volume level');
     setHiddenState(slider, true);
     volumeControl.appendChild(slider);
-    slider.addEventListener('input', () => setVolume0to100(clamp(parseInt(slider.value || '0', 10), 0, 100)));
+    slider.addEventListener('input', () => {
+      setVolume0to100(clamp(parseInt(slider.value || '0', 10), 0, 100));
+      notifyForgeAudio('volume', currentVolume);
+    });
     return slider;
   }
   function loadVolume0to100(){
-    const v0 = (typeof INITIAL_VOLUME === 'number') ? INITIAL_VOLUME : 50;
+    const configured = forgePreview?.volume ?? INITIAL_VOLUME;
+    const v0 = Number.isFinite(configured) ? configured : 50;
     return clamp(Math.round(v0), 0, 100);
   }
   function loadViewerMuted(){
+    if (forgePreview) return forgePreview.muted === true;
     const initialMuted = document.body.dataset.initialMuted === undefined
       ? (typeof INITIAL_MUTED === 'boolean' && INITIAL_MUTED)
       : document.body.dataset.initialMuted === 'true';
@@ -1811,7 +1782,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
   function saveViewerMuted(){
-    if (!playbackIdentity) return;
+    if (forgePreview || !playbackIdentity) return;
     try{
       window.sessionStorage.setItem(muteStorageKey, viewerMuted ? 'true' : 'false');
     }catch(_){ }
@@ -1827,9 +1798,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     ownedAudio.forEach(audio => { audio.muted = muted; });
     volIconImg.src = muted ? 'gallery/controls/voloff.png' : 'gallery/controls/volon.png';
-    const soundLabel = desktopViewer ? (muted ? 'Sound (muted)' : 'Sound')
-      : (muted ? 'Audio muted. Toggle volume slider' : 'Toggle volume slider');
-    volIcon.setAttribute('aria-label', soundLabel);
+    volIcon.setAttribute('aria-label', muted ? 'Sound (muted)' : 'Sound');
     if (slider) slider.value = String(vv);
     if (phoneViewer) syncMuteButton();
   }
@@ -1853,15 +1822,22 @@ document.addEventListener('DOMContentLoaded', () => {
     muteBtn.setAttribute('aria-pressed', viewerMuted ? 'true' : 'false');
   }
 
+  function notifyForgeAudio(setting, value){
+    if (forgePreview) document.dispatchEvent(new CustomEvent('lettersmith:preview-audio', {
+      detail: `${setting}:${value}`,
+    }));
+  }
+
   function setViewerMuted(muted){
     viewerMuted = !!muted;
     saveViewerMuted();
     setVolume0to100(currentVolume);
     if (!phoneViewer) syncMuteButton();
+    notifyForgeAudio('muted', viewerMuted);
   }
   function togglePhoneSound(){
-    const enable = viewerMuted || currentVolume === 0;
-    if (enable && currentVolume === 0) currentVolume = loadVolume0to100() || 50;
+    const enable = viewerMuted || (!forgePreview && currentVolume === 0);
+    if (enable && currentVolume === 0 && !forgePreview) currentVolume = loadVolume0to100() || 50;
     setViewerMuted(!enable);
     if (enable && started && !introControlsLocked && !phoneFinishing && music?.paused && ensureInitialMusicSource()){
       preparePhoneAudioGain();
@@ -2108,13 +2084,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   installPlaylistListeners(music);
   installPlaylistListeners(musicStandby);
-  if (!desktopViewer && !musicSources().length && volumeControl) volumeControl.style.display = 'none';
   function setSliderOpen(open){
     const shouldOpen = !!open;
     volumeControl.classList.toggle('slider-open', shouldOpen);
     setExpandedState(volIcon, shouldOpen);
     if (slider) setHiddenState(slider, !shouldOpen);
-    desktopControls?.setSoundOpen(shouldOpen);
+    sideControls?.setSoundOpen(shouldOpen);
   }
 
   function glissDurationMs(audioEl){
@@ -2410,6 +2385,18 @@ document.addEventListener('DOMContentLoaded', () => {
       setActiveIndex(target, {playSound:false});
       return true;
     },
+    previewMessage(pageId){
+      if (!messagePreview || !this.goToPage(pageId)) return false;
+      letterPreviewEl.classList.add('ls-message-preview');
+      introStarted = true;
+      if (!started) beginLetter();
+      overlay.remove();
+      slideshowEl.inert = false;
+      clearWallRevealTimers();
+      unlockWallReveal();
+      if (isWallPage() && hasWallMessage(wall)) setWallOpen(true);
+      return true;
+    },
     previewTurn(fromId, toId){
       const from = slides.findIndex(slide => slide.dataset.pageId === String(fromId));
       const to = slides.findIndex(slide => slide.dataset.pageId === String(toId));
@@ -2526,16 +2513,11 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   ensureSlider();
-  if (desktopViewer){
-    desktopControls = installDesktopViewer(letterPreviewEl, {
-      slideshow:slideshowEl, volumeControl, slider, muteButton:muteBtn, soundButton:volIcon,
-      fullscreenButton:fullscreenBtn, openText,
-      currentArtwork:() => slideImageEl(slides[idx]),
-      canZoom:() => started && !introControlsLocked && !flipping,
-      closeSound:() => setSliderOpen(false),
-    });
-    pageIndicator = desktopControls.pageIndicator;
-  }
+  sideControls = installViewerSideControls(slideshowEl, {
+    volumeControl, slider, muteButton:muteBtn, soundButton:volIcon, openText,
+    currentArtwork:() => slideImageEl(slides[idx]), closeSound:() => setSliderOpen(false),
+  });
+  if (desktopViewer) desktopControls = installDesktopViewer(letterPreviewEl, {slideshow:slideshowEl, fullscreenButton:fullscreenBtn});
   setSliderOpen(false);
   syncMuteButton();
   setVolume0to100(loadVolume0to100());
@@ -2553,6 +2535,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   installImageFallbacks();
   if (forgePreview){
+    forgePreview.setAudio = (volume, muted) => {
+      viewerMuted = muted === true;
+      setVolume0to100(volume);
+      if (!phoneViewer) syncMuteButton();
+    };
     forgePreview.position = () => [idx, started && !phoneFinishing];
     if (Number.isInteger(forgePreview.page) && forgePreview.page >= 0 && forgePreview.page < TOTAL){
       setActiveIndex(forgePreview.page, {playSound:false});
@@ -2685,7 +2672,7 @@ def template_for_project_pages(pages, *, template_html=None, transition=None):
         options.append(f'<option value="{index}">{index + 1} — {escaped_name}</option>')
     navigation = (
         '    <div id="page-navigation" aria-label="Page navigation">'
-        '<span id="page-indicator" role="status" aria-live="polite"></span>'
+        '<span aria-hidden="true">Pages</span>'
         '<select id="page-selector" aria-label="Go to page" disabled>'
         + "".join(options) + '</select></div>\n'
     )

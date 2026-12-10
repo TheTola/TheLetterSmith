@@ -92,18 +92,17 @@ from ui_theme import (
     ThemeTokens,
     apply_button_tier,
     apply_tab_heading_style,
-    minimum_button_text_size,
+    group_button_sizes,
+    reserve_button_labels,
+    shared_button_text_size,
 )
 from transactional_io import atomic_write_json, file_change_token
+from ui_constants import PREVIEW_MODES
 
 
 PREVIEW_MODE_KEY = "forge_preview_mode"
 FORGE_ACTION_FONT_POINT_SIZE = 13.0
 FORGE_GEOMETRY_SCALE = 0.9
-PREVIEW_MODES = (
-    ("Desktop / Tablet", "window"),
-    ("Phone", "portrait"),
-)
 EXPORT_FORMATS = {
     "zip": ("ZIP Package", ".zip", "Send a downloadable folder. Extract it and open index.html offline."),
     "html": ("Single HTML", ".html", "Send one self-contained file that opens directly in a browser."),
@@ -955,48 +954,6 @@ class SavedLetterCard(QtWidgets.QFrame):
         super().keyPressEvent(event)
 
 
-class _CurtainPreview(QtWidgets.QWidget):
-    def __init__(self, cover, left, right, color, parent=None):
-        super().__init__(parent)
-        self.setAccessibleName("Current cover and opening curtains")
-        self.cover, self.panels, self.color = cover, (left, right), color
-        self.progress = 0.0
-        self.animation = QtCore.QVariantAnimation(self)
-        self.animation.setStartValue(0.0)
-        self.animation.setEndValue(1.0)
-        self.animation.setDuration(1500)
-        self.animation.setEasingCurve(QtCore.QEasingCurve.InOutCubic)
-        self.animation.valueChanged.connect(self._move_curtains)
-
-    def replay(self):
-        self.animation.stop()
-        self._move_curtains(0.0)
-        self.animation.start()
-
-    def _move_curtains(self, value):
-        self.progress = value
-        self.update()
-
-    def paintEvent(self, _event):
-        painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), self.color)
-        self._draw_image(painter, self.cover, Qt.KeepAspectRatio)
-        for direction, panel in zip((-1, 1), self.panels):
-            shift = direction * self.width() * self.progress
-            painter.save()
-            painter.setClipRect(QtCore.QRectF(self.rect()).translated(shift, 0))
-            self._draw_image(painter, panel, Qt.KeepAspectRatioByExpanding, shift)
-            painter.restore()
-
-    def _draw_image(self, painter, image, aspect, shift=0):
-        size = QtCore.QSizeF(image.size())
-        size.scale(QtCore.QSizeF(self.size()), aspect)
-        target = QtCore.QRectF((self.width() - size.width()) / 2 + shift,
-                               (self.height() - size.height()) / 2, size.width(), size.height())
-        painter.drawImage(target, image, QtCore.QRectF(image.rect()))
-
-
 class ReadinessWindow(QtWidgets.QFrame):
     correction_requested = QtCore.Signal(str, str)
 
@@ -1637,7 +1594,7 @@ class ForgeTab(QtWidgets.QWidget):
             True,
         )
         self.readiness_btn.set_preserve_visual_when_disabled(True)
-        self.readiness_btn.set_text_word_wrap(True)
+        reserve_button_labels(self.readiness_btn, "Sign in to publish", "Review", "Complete")
         set_control_help(
             self.readiness_btn,
             "Review missing or optional letter items before previewing or publishing.",
@@ -1984,15 +1941,7 @@ class ForgeTab(QtWidgets.QWidget):
         self.curtain_styles.bind(self.curtain_style_selector)
         self.curtain_style_selector.set_choices_available(False)
         self.curtain_style_selector.setEnabled(False)
-        curtain_row = QtWidgets.QHBoxLayout()
-        curtain_row.addWidget(self.curtain_style_selector, 1)
-        self.curtain_preview_btn = QtWidgets.QToolButton()
-        self.curtain_preview_btn.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_MediaPlay))
-        self.curtain_preview_btn.setFixedSize(34, 34)
-        set_control_help(self.curtain_preview_btn, "Preview curtains opening over your cover.", accessible_name="Preview Curtains")
-        self.curtain_preview_btn.clicked.connect(self.preview_curtains)
-        curtain_row.addWidget(self.curtain_preview_btn)
-        curtain_controls.addLayout(curtain_row)
+        curtain_controls.addWidget(self.curtain_style_selector)
         format_row.addLayout(curtain_controls, 1)
         self._sync_curtain_style()
 
@@ -2042,6 +1991,7 @@ class ForgeTab(QtWidgets.QWidget):
             accessible_name="GitHub Account",
         )
         self.github_account_btn.clicked.connect(self.show_github_account)
+        reserve_button_labels(self.github_account_btn, "GitHub Reconnecting", "Connect GitHub", "Sign in")
         publishing_row.addWidget(self.github_account_btn)
         self.repository_summary = QtWidgets.QLabel()
         self.repository_summary.setObjectName("ForgeRepositorySummary")
@@ -2049,9 +1999,11 @@ class ForgeTab(QtWidgets.QWidget):
         self.repository_summary.setWordWrap(True)
         publishing_row.addWidget(self.repository_summary)
         self.export_btn = self._tier_button("Export", ButtonTier.SMALL, "BButton.png")
+        self.export_btn.setProperty(BUTTON_FULL_TIER_GEOMETRY_PROPERTY, True)
         set_control_help(self.export_btn, "Save a portable ZIP or Single HTML presentation.")
         self.export_btn.clicked.connect(self.show_export_menu)
         publishing_row.addWidget(self.export_btn)
+        group_button_sizes(self.readiness_btn, self.github_account_btn, self.export_btn)
         self.identity_separator = QtWidgets.QFrame()
         self.identity_separator.setObjectName("ForgeIdentitySeparator")
         self.identity_separator.setFixedHeight(1)
@@ -2087,7 +2039,10 @@ class ForgeTab(QtWidgets.QWidget):
             "Open the verified published letter in your web browser.",
         )
         self.open_published_btn.clicked.connect(self.open_published_letter)
-        actions.addWidget(self.open_published_btn, 9)
+        actions.addWidget(self.open_published_btn, 10)
+        reserve_button_labels(self.preview_btn, "Update Preview")
+        reserve_button_labels(self.publish_btn, "Update Published Letter", "Published")
+        group_button_sizes(self.preview_btn, self.publish_btn, self.open_published_btn)
         self.copy_link_btn = self._tier_button("Copy Link", ButtonTier.SMALL, "BButton.png")
         set_control_help(self.copy_link_btn, "Copy the verified published address.", accessible_name="Copy Link")
         self.copy_link_btn.clicked.connect(self.copy_published_link)
@@ -2104,11 +2059,6 @@ class ForgeTab(QtWidgets.QWidget):
         self._long_action_aspect_ratios = {
             button: long_action_ratio
             for button, _filename in self._long_action_artwork
-        }
-        self._long_action_width_scales = {
-            self.preview_btn: 1.0,
-            self.publish_btn: 1.0,
-            self.open_published_btn: 0.9,
         }
         for button, _filename in self._long_action_artwork:
             button.set_artwork_stretch(True)
@@ -2282,9 +2232,9 @@ class ForgeTab(QtWidgets.QWidget):
         )
         if not buttons:
             return
+        text_size = shared_button_text_size(*(button for button, _filename in self._long_action_artwork))
         for button in buttons:
             ratio = self._long_action_aspect_ratios.get(button, 0.0)
-            text_size = minimum_button_text_size(button)
             maximum_width = (
                 max(text_size.width(), round(36 * ratio) + 4)
                 if self._compact_layout and ratio > 0 else 16_777_215
@@ -2360,10 +2310,6 @@ class ForgeTab(QtWidgets.QWidget):
         )
         self.preview_mode.apply_theme_tokens(colors)
         self.curtain_style_selector.apply_theme_tokens(colors)
-        self.curtain_preview_btn.setStyleSheet(
-            f"QToolButton{{background:{colors.control_background};border:1px solid {colors.border};border-radius:5px;}}"
-            f"QToolButton:hover{{background:{colors.hover};}} QToolButton:disabled{{border-color:transparent;}}"
-        )
         self.readiness_window.apply_theme_tokens(colors)
 
         uses_dark_text = _relative_luminance(colors.text) < 0.5
@@ -2500,62 +2446,6 @@ class ForgeTab(QtWidgets.QWidget):
                 except ProjectRepositoryError:
                     continue
         return None
-
-    def preview_curtains(self) -> None:
-        from config import USER_CONTROLS_DIR
-        from curtain_color import curtain_rgb_for_style, write_tinted_curtain_image
-
-        if self._busy:
-            return
-        cover = self._curtain_cover()
-        if cover is None:
-            self._set_status("Add cover artwork to preview the curtains.", error=True)
-            return
-        style = self.curtain_styles.current_style
-        context = _forge_project_context(self.project_root)
-        controls = self.project_root / USER_CONTROLS_DIR
-
-        def read_image(path):
-            reader = QtGui.QImageReader(str(path))
-            reader.setAutoTransform(True)
-            size = reader.size()
-            if size.isValid() and (size.width() > 1200 or size.height() > 1200):
-                size.scale(1200, 1200, Qt.KeepAspectRatio)
-                reader.setScaledSize(size)
-            image = reader.read()
-            if image.isNull():
-                raise _ForgeOperationError(f"Could not read curtain preview artwork: {path.name}.")
-            return image
-
-        def task():
-            rgb = curtain_rgb_for_style((cover,), style)
-            with tempfile.TemporaryDirectory(prefix="curtains-") as temporary:
-                panels = []
-                for filename in ("cleft.png", "cright.png"):
-                    tinted = Path(temporary) / filename
-                    write_tinted_curtain_image(controls / filename, tinted, rgb)
-                    panels.append(read_image(tinted))
-                return read_image(cover), *panels, QtGui.QColor(*rgb).darker(150)
-
-        def show(images):
-            if not _forge_context_is_current(self.project_root, context) or self._curtain_cover() != cover:
-                return
-            dialog = QtWidgets.QDialog(self)
-            dialog.setAttribute(Qt.WA_DeleteOnClose)
-            dialog.setWindowTitle(f"Preview Curtains — {CURTAIN_STYLE_LABELS[style]}")
-            dialog.resize(540, 480 if self._preview_mode == "portrait" else 360)
-            layout = QtWidgets.QVBoxLayout(dialog)
-            preview = _CurtainPreview(*images, dialog)
-            layout.addWidget(preview, 1)
-            buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
-            replay = buttons.addButton("Replay", QtWidgets.QDialogButtonBox.ActionRole)
-            replay.clicked.connect(preview.replay)
-            buttons.rejected.connect(dialog.close)
-            layout.addWidget(buttons)
-            dialog.show()
-            QtCore.QTimer.singleShot(180, preview, preview.replay)
-
-        self._start_operation("Preparing curtain preview…", task, show, "The curtains could not be previewed.", quiet=True)
 
     def _sync_publishing_controls(self) -> None:
         configuration = github_application_configuration()
@@ -3312,7 +3202,6 @@ class ForgeTab(QtWidgets.QWidget):
         has_cover = self._curtain_cover() is not None
         self.curtain_style_selector.set_choices_available(available or has_cover)
         self.curtain_style_selector.setEnabled((available or has_cover) and not self._busy)
-        self.curtain_preview_btn.setEnabled(has_cover and not self._busy)
 
     def _github_sign_in_warning_active(self) -> bool:
         return bool(

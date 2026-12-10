@@ -15,14 +15,13 @@ Corrections preserve rich text formatting and selection. Undo does not immediate
 reapply the same correction. Loading or closing a project preserves saved wording,
 and a delayed suggestion cannot apply to a changed document or another page.
 
-## Local grammar setup
+## Offline writing assistance
 
-AI grammar runs on the computer without an account or API key. A verified existing
-Holo Desk model pack can be reused; Holo Desk does not need to be installed or
-running once a supported pack is available. **AI proofreading settings…** in the
-writing menu can install a separate local pack or select an existing one. Downloads
-are explicit, cancellable, and verified against pinned checksums. Dictionary
-checking remains available when the model is unavailable or a check fails.
+On Windows, LetterSmith prepares the local writing model in the background at
+startup. It verifies and reuses compatible files already on the computer, including
+Holo Desk’s packaged cache. It downloads missing files into its own application
+storage and resumes interrupted downloads. The writing tools work offline once
+the files are ready. Dictionary checking is available throughout setup.
 
 ## Release resources
 
@@ -30,7 +29,7 @@ The release includes `language_ai`, `language_runtime`, `language_model_setup`, 
 `proofreading` as application modules. `language_runtime_hashes.json` is bundled at
 `resources/language-runtime/language_runtime_hashes.json`; source launches read
 the manifest beside `language_runtime.py`. Model weights and model-runtime
-binaries stay in the selected device-local pack, outside saved letters and exports.
+binaries stay in device-local storage, outside saved letters and exports.
 
 ## Changed files
 
