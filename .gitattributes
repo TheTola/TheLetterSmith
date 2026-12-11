@@ -2,3 +2,7 @@ gallery/app/icons/com.gif filter=lfs diff=lfs merge=lfs -text
 gallery/app/icons/HHelp.gif filter=lfs diff=lfs merge=lfs -text
 resources/app/icons/com.gif filter=lfs diff=lfs merge=lfs -text
 resources/app/icons/HHelp.gif filter=lfs diff=lfs merge=lfs -text
+resources/stock/themes/*/cover.jpg filter=lfs diff=lfs merge=lfs -text
+resources/stock/themes/*/letter.jpg filter=lfs diff=lfs merge=lfs -text
+resources/stock/themes/*/wall.jpg filter=lfs diff=lfs merge=lfs -text
+resources/stock/themes/*/back.jpg filter=lfs diff=lfs merge=lfs -text

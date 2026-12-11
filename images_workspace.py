@@ -742,11 +742,22 @@ class ImageTab(QtWidgets.QWidget):
         target = self.artwork.capture_target(identity)
         page = self.session.project.get_page(identity)
         slot = PAGE_TYPES[page["type"]].artwork_template
-        stock_root = application_paths(self.project_root).stock_images_root
+        from stock_theme_catalog import ROLES, ROLE_LABELS, load_stock_themes
+
+        paths = application_paths(self.project_root)
+        stock_root = paths.stock_images_root
         directory = stock_root / slot
-        files = tuple(path for name in STOCK_IMAGE_FILES[PAGE_INDICES[slot]] if (path := directory / name).is_file())
-        all_files = tuple(path for path in sorted(stock_root.rglob("*"))
-                          if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".bmp"})
+        legacy = tuple(path for name in STOCK_IMAGE_FILES[PAGE_INDICES[slot]] if (path := directory / name).is_file())
+        legacy_all = tuple(path for path in sorted(stock_root.rglob("*"))
+                           if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".bmp"})
+        themes = load_stock_themes(paths.stock_root / "themes")
+        files = legacy + tuple(theme.artwork(slot) for theme in themes)
+        labels = tuple(path.stem for path in legacy) + tuple(f"{theme.identity} {theme.name}" for theme in themes)
+        all_files = legacy_all + tuple(theme.artwork(role) for theme in themes for role in ROLES)
+        all_labels = tuple(path.stem for path in legacy_all) + tuple(
+            f"{theme.identity} {theme.name} · {ROLE_LABELS[role]}" for theme in themes for role in ROLES)
+        thumbs = {theme.artwork(role): theme.thumbnail(role) for theme in themes for role in ROLES}
+        theme_targets = tuple(self.artwork.capture_target(p["id"]) for p in self.session.project.pages)
         recent = tuple((Path(value), label) for value, label in recent_type_images(self.project_root, page["type"])
                        if Path(value).is_file())
         # Import clears page-local placement and inherits the layout of this page.
@@ -758,15 +769,58 @@ class ImageTab(QtWidgets.QWidget):
         dialog = StockImageDialog(page["name"] or PAGE_TYPES[page["type"]].label, files, self, allow_browse=True,
                                   recent_paths=tuple(path for path, label in recent),
                                   recent_labels=tuple(label for path, label in recent),
-                                  all_stock_paths=all_files, start_source=start_source, placement=placement)
+                                  all_stock_paths=all_files, start_source=start_source, placement=placement,
+                                  stock_labels=labels, all_stock_labels=all_labels, stock_thumbnails=thumbs,
+                                  stock_themes=themes)
         try:
-            if dialog.exec() == QtWidgets.QDialog.Accepted and (path := dialog.selected_path()):
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return
+            if theme := dialog.selected_theme():
+                self._apply_stock_theme(theme, theme_targets)
+            elif path := dialog.selected_path():
                 if not self.session.target_is_current(target):
                     self.status.setText("The original page changed while the artwork picker was open.")
                     return
                 self.import_image(identity, str(path), target=target)
         finally:
             dialog.deleteLater()
+
+    def _apply_stock_theme(self, theme, targets):
+        from stock_theme_catalog import ROLES
+
+        if self._shutdown or self._image_import_thread is not None:
+            self.status.setText("Wait for the current artwork import to finish.")
+            return False
+        pages = self.session.project.pages
+        if tuple(page["id"] for page in pages) != tuple(target.page_id for target in targets):
+            self.status.setText("The letter's pages changed. Open the theme picker again.")
+            return False
+        by_role = {PAGE_TYPES[page["type"]].artwork_template: page for page in pages}
+        if len(pages) != 4 or set(by_role) != set(ROLES):
+            QtWidgets.QMessageBox.information(self, "Complete Themes",
+                "A complete theme needs one Cover, one Illustration, one Letter and one End Page. "
+                "For other layouts, pick stock artwork one page at a time.")
+            return False
+        if any(page["artwork"].get("asset") for page in pages):
+            answer = QtWidgets.QMessageBox.question(self, "Apply Complete Theme",
+                f"Replace this letter's four page images with {theme.name}? "
+                "The message, page layout and sound won’t change.",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel,
+                QtWidgets.QMessageBox.Cancel)
+            if answer != QtWidgets.QMessageBox.Yes:
+                return False
+        files = {by_role[role]["id"]: theme.artwork(role) for role in ROLES}
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            if not self.artwork.apply_stock_theme(targets, files):
+                self.status.setText("The letter changed before the theme could be applied. Try again.")
+                return False
+            return self._commit("stock_theme")
+        except (OSError, ValueError, RuntimeError) as error:
+            self.status.setText(f"Could not apply theme: {error}")
+            return False
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
 
     def _set_animation_mode(self):
         self._prepare_page_operation()

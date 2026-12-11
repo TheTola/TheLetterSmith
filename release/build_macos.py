@@ -755,6 +755,9 @@ def _validate_bundle(
 
     resource_markers = (
         "resources/stock/stock_manifest.json",
+        "resources/stock/themes/catalog.json",
+        "resources/stock/themes/001/cover.jpg",
+        "resources/stock/themes/100/back.jpg",
         "resources/examples/example_letter/lettersmith-metadata.json",
         "gallery/app/icons/folder/lsmith.png",
         "tools/FFmpeg-PROVENANCE.txt",

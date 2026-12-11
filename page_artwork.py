@@ -155,6 +155,49 @@ class PageArtworkController:
         finally:
             prepared.abort()
 
+    def apply_stock_theme(self, targets, files) -> bool:
+        """Prepare all four assets before publishing one same-project snapshot."""
+        targets = tuple(targets)
+        if len(targets) != 4 or set(files) != {target.page_id for target in targets}:
+            raise ValueError("A complete stock theme requires four distinct pages.")
+        if not all(self.session.target_is_current(target) for target in targets):
+            return False
+        prepared = {}
+        applied = False
+        try:
+            for identity, path in files.items():
+                prepared[identity] = self.stage_import(path)
+                if prepared[identity].animated:
+                    raise ValueError("Themes require static artwork.")
+
+            def apply(project, _page_id):
+                nonlocal applied
+                if (tuple(page["id"] for page in project.pages) != tuple(t.page_id for t in targets)
+                        or not all(self.session.target_is_current(t) for t in targets)):
+                    return
+                candidate = ProjectModel.from_dict(project.to_dict())
+                for identity, staged in prepared.items():
+                    relative = Path("artwork") / f"{staged.sha256}.png"
+                    destination = (self.project_root / relative).resolve()
+                    destination.relative_to(self.project_root)
+                    if destination.exists():
+                        if not destination.is_file() or _sha256(destination) != staged.sha256:
+                            raise ValueError("An existing artwork asset is damaged.")
+                    else:
+                        atomic_copy_file(staged.asset_path, destination)
+                    candidate.update_artwork(identity, {
+                        "asset": relative.as_posix(), "media_type": staged.media_type,
+                        "animation": {},
+                    })
+                project.adopt_snapshot(candidate.to_dict(), kind="artwork")
+                applied = True
+
+            self.session.apply_result(targets[0], apply)
+            return applied
+        finally:
+            for staged in prepared.values():
+                staged.abort()
+
     def resolve_asset(self, page_id: str) -> Path | None:
         """Resolve a canonical relative reference within saved/workspace roots."""
         raw = self.session.project.get_page(page_id)["artwork"].get("asset")

@@ -469,6 +469,28 @@ def _validate_stock_resources() -> None:
         except Exception as error:
             raise ReleaseValidationError(f"Unreadable stock PNG: {path}") from error
 
+    from stock_theme_catalog import ROLES, load_stock_themes
+
+    theme_root = root / "themes"
+    try:
+        themes = load_stock_themes(theme_root, strict=True)
+        expected = {theme_root / "catalog.json"}
+        for theme in themes:
+            for role in ROLES:
+                for path, size in ((theme.artwork(role), (2048, 3072)),
+                                   (theme.thumbnail(role), (144, 216))):
+                    expected.add(path)
+                    with Image.open(path) as image:
+                        if image.format != "JPEG" or image.size != size or image.mode != "RGB":
+                            raise ValueError(f"Incorrect image format: {path}")
+                        if size == (2048, 3072) and not image.info.get("icc_profile"):
+                            raise ValueError(f"Missing color profile: {path}")
+                        image.verify()
+        if expected != {path for path in theme_root.rglob("*") if path.is_file()}:
+            raise ValueError("Unexpected files in the stock themes resource folder.")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ReleaseValidationError(f"Invalid stock theme pack: {error}") from error
+
     music = stock_manifest.get("music")
     if not isinstance(music, list) or len(music) != 3:
         raise ReleaseValidationError("Exactly three stock songs are required.")
@@ -796,7 +818,8 @@ def validate_release_inputs(
     return {
         "source_files": len(source_files),
         "payload_files": len(payload_files),
-        "stock_images": 12,
+        "stock_images": 412,
+        "stock_themes": 100,
         "stock_music": 3,
         "stock_letters": 3,
         "example_letters": 1,
@@ -995,6 +1018,9 @@ def _validate_distribution(manifest: dict[str, Any]) -> Path:
     _validate_distribution_sanitation(distribution, manifest)
     for relative in (
         "resources/stock/stock_manifest.json",
+        "resources/stock/themes/catalog.json",
+        "resources/stock/themes/001/cover.jpg",
+        "resources/stock/themes/100/back.jpg",
         "resources/examples/example_letter/lettersmith-metadata.json",
         "gallery/app/icons/folder/lsmith.ico",
         "tools/ffmpeg.exe",

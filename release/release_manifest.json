@@ -144,6 +144,10 @@
       "destination": "resources/stock/images"
     },
     {
+      "source": "resources/stock/themes",
+      "destination": "resources/stock/themes"
+    },
+    {
       "source": "resources/stock/music",
       "destination": "resources/stock/music"
     },
