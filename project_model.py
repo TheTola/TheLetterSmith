@@ -668,25 +668,33 @@ class ProjectModel:
             self._changed(kind, [page_id])
 
     @_mutating
-    def update_artwork(self, page_id: str, patch: Mapping[str, Any]) -> None:
+    def update_artwork(self, page_id: str, patch: Mapping[str, Any], *, retained_asset: str | None = None) -> None:
+        previous = self.get_page(page_id)["artwork"] if retained_asset else None
         self._update_field(page_id, "artwork", patch, "artwork")
-        if patch.get("asset") and self._page(page_id)["recovery"].pop("cleared_artwork", None) is not None:
+        page = self._page(page_id)
+        if previous is not None and previous.get("asset") and previous != page["artwork"]:
+            # Reuse the existing recovery slot for the last displaced image.
+            previous["asset"] = retained_asset
+            page["recovery"]["cleared_artwork"] = previous
             self._changed("project_data", [page_id], stale=False, fields=("recovery",))
 
     @_mutating
-    def clear_artwork(self, page_id: str) -> bool:
+    def clear_artwork(self, page_id: str, *, retained_asset: str | None = None) -> bool:
         page = self._page(page_id)
-        if not page["artwork"].get("asset"):
+        active = page["artwork"].get("asset")
+        if not active:
             return False
-        page["recovery"]["cleared_artwork"] = deepcopy(page["artwork"])
-        self.update_artwork(page_id, {"asset": None, "media_type": None, "placement": {}, "animation": {}})
+        self.update_artwork(
+            page_id, {"asset": None, "media_type": None, "placement": {}, "animation": {}},
+            retained_asset=retained_asset or active,
+        )
         return True
 
     @_mutating
     def restore_artwork(self, page_id: str) -> bool:
         page = self._page(page_id)
         artwork = page["recovery"].get("cleared_artwork", {})
-        if page["artwork"].get("asset") or not artwork.get("asset"):
+        if not artwork.get("asset"):
             return False
         page["artwork"] = page["recovery"].pop("cleared_artwork")
         self._changed("artwork", [page_id], fields=("artwork", "recovery"))

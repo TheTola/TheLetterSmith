@@ -1,0 +1,757 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "nature",
+      "name": "Nature",
+      "description": "Organic life, natural scenery, or habitat is significant.",
+      "facet": "Subject"
+    },
+    {
+      "id": "garden",
+      "name": "Garden",
+      "description": "Cultivated gardens, courtyards, orchards, greenhouses, or landscaped planting.",
+      "facet": "Setting"
+    },
+    {
+      "id": "botanical",
+      "name": "Botanical",
+      "description": "Flowers, leaves, plants, or recognizable plant forms and motifs.",
+      "facet": "Subject"
+    },
+    {
+      "id": "wildlife",
+      "name": "Wildlife",
+      "description": "Wild animals, birds, insects, or marine life are prominent.",
+      "facet": "Subject"
+    },
+    {
+      "id": "landscape",
+      "name": "Landscape",
+      "description": "Outdoor vistas, terrain, or broad natural scenery define the artwork.",
+      "facet": "Subject"
+    },
+    {
+      "id": "ocean-coast",
+      "name": "Ocean & Coast",
+      "description": "The sea, shore, maritime scenery, or underwater environments.",
+      "facet": "Subject"
+    },
+    {
+      "id": "celestial",
+      "name": "Celestial",
+      "description": "Stars, moons, planets, aurora, or astronomical subjects.",
+      "facet": "Subject"
+    },
+    {
+      "id": "architecture",
+      "name": "Architecture",
+      "description": "Buildings, arches, courtyards, or architectural details are major subjects.",
+      "facet": "Subject"
+    },
+    {
+      "id": "interiors",
+      "name": "Home & Interiors",
+      "description": "Rooms, indoor spaces, or domestic settings define the scene.",
+      "facet": "Setting"
+    },
+    {
+      "id": "books-writing",
+      "name": "Books & Writing",
+      "description": "Books, letters, writing materials, or correspondence motifs.",
+      "facet": "Subject"
+    },
+    {
+      "id": "food-drink",
+      "name": "Food & Drink",
+      "description": "Food, fruit, drinks, or their preparation and rituals.",
+      "facet": "Subject"
+    },
+    {
+      "id": "music",
+      "name": "Music",
+      "description": "Instruments, stages, or a musical setting.",
+      "facet": "Subject"
+    },
+    {
+      "id": "travel",
+      "name": "Travel",
+      "description": "Journeys, transport, destinations, or navigation.",
+      "facet": "Subject"
+    },
+    {
+      "id": "celebration",
+      "name": "Celebration",
+      "description": "Celebrations, parties, ceremonies, or festive decoration.",
+      "facet": "Occasion"
+    },
+    {
+      "id": "techy",
+      "name": "Techy",
+      "description": "Visible engineering, machinery, electronics, or scientific apparatus.",
+      "facet": "Style"
+    },
+    {
+      "id": "steampunk",
+      "name": "Steampunk",
+      "description": "Clockwork, aged metal, and period-inspired mechanical aesthetics.",
+      "facet": "Style"
+    },
+    {
+      "id": "vintage-retro",
+      "name": "Vintage & Retro",
+      "description": "Historical, nostalgic, or retro visual styling.",
+      "facet": "Style"
+    },
+    {
+      "id": "art-craft",
+      "name": "Art & Craft",
+      "description": "Drawing, painting, paper craft, ceramics, embroidery, or visible handcraft.",
+      "facet": "Style"
+    },
+    {
+      "id": "textiles",
+      "name": "Textiles",
+      "description": "Fabric, weaving, embroidery, knitting, or sewn materials are prominent.",
+      "facet": "Style"
+    },
+    {
+      "id": "sculptural",
+      "name": "Sculptural",
+      "description": "Sculpture, crafted three-dimensional objects, or deliberately sculpted material forms.",
+      "facet": "Style"
+    },
+    {
+      "id": "geometric",
+      "name": "Geometric",
+      "description": "Deliberate geometric shapes or structures organize the design.",
+      "facet": "Style"
+    },
+    {
+      "id": "abstract",
+      "name": "Abstract",
+      "description": "Nonrepresentational forms, color, or material studies dominate.",
+      "facet": "Style"
+    },
+    {
+      "id": "minimal",
+      "name": "Minimal",
+      "description": "Sparse elements and visual restraint define the set.",
+      "facet": "Style"
+    },
+    {
+      "id": "fantasy",
+      "name": "Fantasy",
+      "description": "Imaginary worlds, fantastical inventions, or magical elements.",
+      "facet": "Style"
+    },
+    {
+      "id": "spiritual",
+      "name": "Spiritual",
+      "description": "Sacred, devotional, or transcendent light and imagery.",
+      "facet": "Mood"
+    },
+    {
+      "id": "professional",
+      "name": "Professional",
+      "description": "Formal office, civic, portfolio, or professional correspondence styling.",
+      "facet": "Mood"
+    },
+    {
+      "id": "elegant",
+      "name": "Elegant",
+      "description": "Refined, formal, or luxurious visual character.",
+      "facet": "Mood"
+    },
+    {
+      "id": "romantic",
+      "name": "Romantic",
+      "description": "Romantic imagery, intimacy, or tenderness is explicit.",
+      "facet": "Mood"
+    },
+    {
+      "id": "cozy",
+      "name": "Cozy",
+      "description": "Warm, sheltered, comfortable atmosphere.",
+      "facet": "Mood"
+    },
+    {
+      "id": "spring",
+      "name": "Spring",
+      "description": "Spring planting, blossom, or fresh seasonal growth defines the set.",
+      "facet": "Season"
+    },
+    {
+      "id": "summer",
+      "name": "Summer",
+      "description": "Summer fields, prairie, or clearly summery settings define the set.",
+      "facet": "Season"
+    },
+    {
+      "id": "autumn",
+      "name": "Autumn",
+      "description": "Autumn harvest, foliage, or seasonal atmosphere defines the set.",
+      "facet": "Season"
+    },
+    {
+      "id": "winter",
+      "name": "Winter",
+      "description": "Snow, frost, or winter scenery defines the set.",
+      "facet": "Season"
+    }
+  ],
+  "assignments": {
+    "001": [
+      "books-writing",
+      "textiles",
+      "elegant"
+    ],
+    "002": [
+      "books-writing",
+      "nature",
+      "botanical",
+      "textiles",
+      "romantic"
+    ],
+    "003": [
+      "books-writing",
+      "vintage-retro",
+      "interiors",
+      "cozy"
+    ],
+    "004": [
+      "books-writing",
+      "minimal",
+      "geometric",
+      "art-craft"
+    ],
+    "005": [
+      "geometric",
+      "sculptural",
+      "elegant",
+      "vintage-retro"
+    ],
+    "006": [
+      "books-writing",
+      "nature",
+      "botanical",
+      "spring",
+      "art-craft"
+    ],
+    "007": [
+      "nature",
+      "botanical",
+      "landscape"
+    ],
+    "008": [
+      "nature",
+      "ocean-coast"
+    ],
+    "009": [
+      "celestial"
+    ],
+    "010": [
+      "books-writing",
+      "textiles",
+      "elegant",
+      "vintage-retro"
+    ],
+    "011": [
+      "nature",
+      "landscape",
+      "botanical"
+    ],
+    "012": [
+      "nature",
+      "landscape",
+      "botanical",
+      "winter"
+    ],
+    "013": [
+      "nature",
+      "garden",
+      "botanical",
+      "spring"
+    ],
+    "014": [
+      "nature",
+      "botanical",
+      "textiles",
+      "autumn"
+    ],
+    "015": [
+      "celebration"
+    ],
+    "016": [
+      "architecture",
+      "geometric",
+      "minimal",
+      "professional"
+    ],
+    "017": [
+      "techy",
+      "sculptural",
+      "geometric",
+      "abstract"
+    ],
+    "018": [
+      "architecture",
+      "fantasy",
+      "landscape",
+      "nature"
+    ],
+    "019": [
+      "spiritual",
+      "nature"
+    ],
+    "020": [
+      "abstract",
+      "art-craft"
+    ],
+    "021": [
+      "interiors",
+      "books-writing",
+      "vintage-retro",
+      "cozy",
+      "elegant"
+    ],
+    "022": [
+      "music",
+      "interiors",
+      "vintage-retro",
+      "elegant"
+    ],
+    "023": [
+      "nature",
+      "garden",
+      "botanical",
+      "food-drink"
+    ],
+    "024": [
+      "celestial",
+      "techy",
+      "architecture",
+      "vintage-retro"
+    ],
+    "025": [
+      "architecture",
+      "garden",
+      "nature",
+      "botanical"
+    ],
+    "026": [
+      "art-craft",
+      "sculptural",
+      "geometric"
+    ],
+    "027": [
+      "nature",
+      "landscape",
+      "celestial"
+    ],
+    "028": [
+      "nature",
+      "garden",
+      "botanical",
+      "architecture"
+    ],
+    "029": [
+      "art-craft",
+      "sculptural",
+      "botanical",
+      "food-drink",
+      "elegant"
+    ],
+    "030": [
+      "food-drink",
+      "cozy",
+      "elegant"
+    ],
+    "031": [
+      "architecture",
+      "interiors",
+      "elegant",
+      "professional"
+    ],
+    "032": [
+      "food-drink",
+      "cozy"
+    ],
+    "033": [
+      "techy",
+      "steampunk",
+      "celestial",
+      "sculptural",
+      "vintage-retro",
+      "elegant"
+    ],
+    "034": [
+      "nature",
+      "garden",
+      "botanical",
+      "landscape",
+      "summer"
+    ],
+    "035": [
+      "nature",
+      "garden",
+      "botanical",
+      "interiors"
+    ],
+    "036": [
+      "art-craft",
+      "sculptural"
+    ],
+    "037": [
+      "nature",
+      "botanical"
+    ],
+    "038": [
+      "architecture",
+      "interiors",
+      "elegant",
+      "celebration"
+    ],
+    "039": [
+      "nature",
+      "botanical",
+      "landscape"
+    ],
+    "040": [
+      "textiles",
+      "art-craft",
+      "abstract",
+      "geometric"
+    ],
+    "041": [
+      "art-craft",
+      "nature",
+      "landscape",
+      "minimal",
+      "winter"
+    ],
+    "042": [
+      "art-craft",
+      "nature",
+      "botanical",
+      "elegant",
+      "vintage-retro"
+    ],
+    "043": [
+      "architecture",
+      "interiors"
+    ],
+    "044": [
+      "travel",
+      "vintage-retro",
+      "techy",
+      "interiors"
+    ],
+    "045": [
+      "nature",
+      "architecture",
+      "interiors",
+      "cozy"
+    ],
+    "046": [
+      "nature",
+      "garden",
+      "botanical",
+      "sculptural"
+    ],
+    "047": [
+      "nature",
+      "garden",
+      "botanical"
+    ],
+    "048": [
+      "textiles",
+      "art-craft",
+      "cozy",
+      "geometric"
+    ],
+    "049": [
+      "botanical",
+      "sculptural",
+      "art-craft",
+      "elegant"
+    ],
+    "050": [
+      "nature",
+      "landscape",
+      "ocean-coast",
+      "architecture",
+      "travel"
+    ],
+    "051": [
+      "food-drink",
+      "botanical",
+      "nature"
+    ],
+    "052": [
+      "art-craft",
+      "elegant",
+      "professional",
+      "books-writing"
+    ],
+    "053": [
+      "nature",
+      "landscape",
+      "travel",
+      "architecture"
+    ],
+    "054": [
+      "nature",
+      "botanical",
+      "landscape",
+      "minimal"
+    ],
+    "055": [
+      "nature",
+      "garden",
+      "botanical",
+      "celebration"
+    ],
+    "056": [
+      "art-craft",
+      "abstract",
+      "books-writing"
+    ],
+    "057": [
+      "nature",
+      "botanical"
+    ],
+    "058": [
+      "architecture",
+      "interiors",
+      "cozy",
+      "vintage-retro"
+    ],
+    "059": [
+      "textiles",
+      "sculptural",
+      "elegant"
+    ],
+    "060": [
+      "nature",
+      "landscape"
+    ],
+    "061": [
+      "nature",
+      "landscape",
+      "art-craft"
+    ],
+    "062": [
+      "nature",
+      "garden",
+      "botanical",
+      "celebration",
+      "architecture"
+    ],
+    "063": [
+      "art-craft",
+      "sculptural",
+      "elegant"
+    ],
+    "064": [
+      "architecture",
+      "travel",
+      "textiles"
+    ],
+    "065": [
+      "nature",
+      "botanical",
+      "art-craft",
+      "elegant"
+    ],
+    "066": [
+      "textiles",
+      "art-craft",
+      "cozy"
+    ],
+    "067": [
+      "textiles",
+      "sculptural",
+      "elegant"
+    ],
+    "068": [
+      "food-drink",
+      "art-craft",
+      "elegant"
+    ],
+    "069": [
+      "nature",
+      "botanical",
+      "art-craft"
+    ],
+    "070": [
+      "abstract",
+      "elegant"
+    ],
+    "071": [
+      "ocean-coast",
+      "travel",
+      "sculptural"
+    ],
+    "072": [
+      "books-writing",
+      "interiors",
+      "cozy"
+    ],
+    "073": [
+      "nature",
+      "wildlife",
+      "landscape"
+    ],
+    "074": [
+      "art-craft",
+      "sculptural",
+      "geometric"
+    ],
+    "075": [
+      "nature",
+      "botanical",
+      "art-craft",
+      "sculptural"
+    ],
+    "076": [
+      "interiors",
+      "vintage-retro"
+    ],
+    "077": [
+      "nature",
+      "wildlife",
+      "winter"
+    ],
+    "078": [
+      "nature",
+      "botanical",
+      "art-craft"
+    ],
+    "079": [
+      "nature",
+      "ocean-coast"
+    ],
+    "080": [
+      "nature",
+      "garden",
+      "botanical",
+      "architecture",
+      "autumn"
+    ],
+    "081": [
+      "architecture",
+      "geometric",
+      "art-craft",
+      "elegant"
+    ],
+    "082": [
+      "nature",
+      "landscape",
+      "minimal"
+    ],
+    "083": [
+      "interiors",
+      "textiles",
+      "cozy"
+    ],
+    "084": [
+      "vintage-retro",
+      "abstract",
+      "geometric"
+    ],
+    "085": [
+      "nature",
+      "botanical",
+      "minimal",
+      "elegant"
+    ],
+    "086": [
+      "art-craft",
+      "abstract",
+      "minimal",
+      "celestial"
+    ],
+    "087": [
+      "art-craft",
+      "sculptural",
+      "elegant"
+    ],
+    "088": [
+      "nature",
+      "botanical",
+      "textiles",
+      "art-craft"
+    ],
+    "089": [
+      "nature",
+      "landscape",
+      "ocean-coast"
+    ],
+    "090": [
+      "nature",
+      "wildlife",
+      "ocean-coast"
+    ],
+    "091": [
+      "architecture",
+      "art-craft",
+      "geometric"
+    ],
+    "092": [
+      "techy",
+      "books-writing",
+      "vintage-retro",
+      "interiors"
+    ],
+    "093": [
+      "nature",
+      "garden",
+      "botanical",
+      "food-drink",
+      "autumn"
+    ],
+    "094": [
+      "abstract",
+      "sculptural",
+      "geometric"
+    ],
+    "095": [
+      "nature",
+      "botanical",
+      "art-craft",
+      "minimal",
+      "spring"
+    ],
+    "096": [
+      "nature",
+      "winter",
+      "books-writing"
+    ],
+    "097": [
+      "art-craft",
+      "sculptural",
+      "textiles",
+      "elegant"
+    ],
+    "098": [
+      "nature",
+      "wildlife",
+      "botanical",
+      "landscape",
+      "summer"
+    ],
+    "099": [
+      "textiles",
+      "art-craft",
+      "cozy"
+    ],
+    "100": [
+      "techy",
+      "steampunk",
+      "nature",
+      "garden",
+      "botanical"
+    ]
+  }
+}

@@ -29,9 +29,9 @@ def recent_type_images(project_root, page_type):
                  if Path(value).is_file())
 
 
-def remember_type_image(project_root, page_type, source, label):
+def remember_type_image(project_root, page_type, source, label, *, displaced=False):
     _validate_page_type(page_type)
-    remember_image_copy(project_root, _TYPE_HISTORY_ID, page_type, source, label)
+    remember_image_copy(project_root, _TYPE_HISTORY_ID, page_type, source, label, displaced=displaced)
 
 
 def _validate_page_type(page_type):
@@ -88,6 +88,12 @@ def _image_content_key(path: str, size: int, modified: int, changed: int) -> str
             if frames > 1:
                 digest.update(str(image.info.get("duration", 0)).encode("ascii") + b"\0")
     return digest.hexdigest()
+
+
+def image_content_key(source: str | Path) -> str:
+    path = Path(source).resolve(strict=True)
+    stat = path.stat()
+    return _image_content_key(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 @lru_cache(maxsize=128)
@@ -148,15 +154,16 @@ def _unique_entries(values: list, limit: int = _LIMIT, *, image_content: bool = 
         key = value
         if image_content:
             try:
-                path = Path(value).resolve(strict=True)
-                stat = path.stat()
-                key = _image_content_key(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                key = image_content_key(value)
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
                 continue
         if key in seen:
             continue
         seen.add(key)
-        entries.append({"value": value, "label": label})
+        entry = {"value": value, "label": label}
+        if item.get("displaced") is True:
+            entry["displaced"] = True
+        entries.append(entry)
         if len(entries) == limit:
             break
     return entries
@@ -175,8 +182,7 @@ def recent_media(
         values = entries.get(slot, []) if isinstance(entries, dict) else []
     if not isinstance(values, list):
         return ()
-    values = [item for item in values if isinstance(item, dict) and isinstance(item.get("value"), str)
-              and not _is_stock_media(project_root, slot, item["value"])]
+    values = _retain_recent_entries(project_root, slot, values)
     return tuple(
         (item["value"], item["label"])
         for item in _unique_entries(values, _entry_limit(project_id, slot),
@@ -190,11 +196,13 @@ def remember_media(
     slot: str,
     value: str,
     label: str,
+    *,
+    displaced: bool = False,
 ) -> None:
     """Keep the slot's bounded, distinct selections without changing other slots."""
     if not all((project_id, slot, value)):
         return
-    if _is_stock_media(project_root, slot, value):
+    if not displaced and _is_stock_media(project_root, slot, value):
         return
     path = _history_path(project_root)
     with _LOCK:
@@ -205,15 +213,25 @@ def remember_media(
         old = project.get(slot, [])
         if not isinstance(old, list):
             old = []
-        old = [item for item in old if isinstance(item, dict) and isinstance(item.get("value"), str)
-               and not _is_stock_media(project_root, slot, item["value"])]
+        old = _retain_recent_entries(project_root, slot, old)
+        entry = {"value": value, "label": label}
+        if displaced:
+            entry["displaced"] = True
         project[slot] = _unique_entries(
-            [{"value": value, "label": label}, *old], _entry_limit(project_id, slot),
+            [entry, *old], _entry_limit(project_id, slot),
             image_content=project_id == _TYPE_HISTORY_ID and slot.startswith("image:")
         )
         payload[project_id] = project
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(path, payload)
+
+
+def _retain_recent_entries(project_root, slot, entries):
+    return [
+        item for item in entries
+        if isinstance(item, dict) and isinstance(item.get("value"), str)
+        and (item.get("displaced") is True or not _is_stock_media(project_root, slot, item["value"]))
+    ]
 
 
 def remember_image_copy(
@@ -222,6 +240,8 @@ def remember_image_copy(
     slot: str,
     source: str | Path,
     label: str,
+    *,
+    displaced: bool = False,
 ) -> None:
     """Retain one imported image independently of the working slot and original."""
     if not isinstance(slot, str) or not slot:
@@ -231,9 +251,9 @@ def remember_image_copy(
     folder = slot if slot in {"cover", "illustration", "letter", "end_page", "wall", "back"} else hashlib.sha256(slot.encode("utf-8")).hexdigest()
     identity = str(UUID(project_id))
     image = Path(source).resolve(strict=True)
-    if _is_stock_media(project_root, f"image:{slot}", str(image)):
+    if not displaced and _is_stock_media(project_root, f"image:{slot}", str(image)):
         return
-    if not image.is_file() or image.suffix.lower() not in {".png", ".gif"}:
+    if not image.is_file() or image.suffix.lower() not in {".png", ".gif", ".jpg", ".jpeg", ".bmp"}:
         raise ValueError("The imported image is unavailable.")
     with image.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -249,6 +269,7 @@ def remember_image_copy(
             f"image:{slot}",
             str(destination),
             label,
+            displaced=displaced,
         )
         retained = {
             value for value, _label in recent_media(

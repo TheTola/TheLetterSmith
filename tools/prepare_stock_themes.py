@@ -14,6 +14,8 @@ def build(archive, output):
         raise ValueError('Expected all 100 numbered themes.')
     if output.exists():
         raise FileExistsError(output)
+    category_source = Path(__file__).resolve().parents[1] / 'resources/stock/themes/categories.json'
+    category_metadata = category_source.read_bytes()
     output.parent.mkdir(parents=True, exist_ok=True)
     roles = ('cover', 'letter', 'wall', 'back')
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.stock-theme-build-') as temp:
@@ -45,6 +47,7 @@ def build(archive, output):
             json.dumps({'version': 1, 'themes': themes}, indent=2, ensure_ascii=False) + '\n',
             encoding='utf-8',
         )
+        (stage / 'categories.json').write_bytes(category_metadata)
         stage.rename(output)
     return len(themes)
 

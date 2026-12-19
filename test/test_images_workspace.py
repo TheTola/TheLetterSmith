@@ -32,6 +32,7 @@ class ImagesWorkspaceTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.session = get_project_session(self.root)
         project = five_page_project()
+        project.update_project_data("metadata", {"recipient_name": "Test Recipient", "recipient_title": "Artwork workspace"})
         (self.root / "assets").mkdir()
         for index, page in enumerate(project.pages):
             Image.new("RGB", (120, 180), (index * 45, 30, 200 - index * 35)).save(
@@ -304,6 +305,36 @@ class ImagesWorkspaceTests(unittest.TestCase):
         QtTest.QTest.mouseClick(self.tab.restore_artwork_button, QtCore.Qt.LeftButton)
         self.assertEqual(self.page(self.first)["artwork"], original["artwork"])
         self.assertEqual(self.tab.artwork.resolve_asset(self.first).read_bytes(), original_file.read_bytes())
+        self.assertFalse(self.tab.restore_artwork_button.isVisible())
+
+    def test_undo_replacement_keeps_original_gif_after_reopen_and_repeat_import(self):
+        from recent_media import recent_type_images
+
+        self.select(self.first)
+        original_file = self.gif()
+        original_bytes = original_file.read_bytes()
+        self.import_and_wait(self.first, original_file)
+        self.session.project.update_artwork(self.first, {
+            "placement": {"fit": "cover", "x": 12},
+            "animation": {"speed_percent": 150, "play_count": 2},
+        })
+        original = self.page(self.first)["artwork"]
+        original_file.unlink()
+
+        replacement = self.image()
+        self.import_and_wait(self.first, replacement)
+        self.import_and_wait(self.first, replacement)
+        stored = active_project_repository(self.root).load()
+        self.session.replace(stored.project, storage_revision=stored.revision, asset_root=stored.asset_root)
+        self.select(self.first)
+        replacement_bytes = self.tab.artwork.resolve_asset(self.first).read_bytes()
+        self.assertIn(original_bytes, [Path(path).read_bytes() for path, _ in recent_type_images(self.root, "letter")])
+
+        self.assertTrue(self.tab.restore_artwork_button.isVisible())
+        QtTest.QTest.mouseClick(self.tab.restore_artwork_button, QtCore.Qt.LeftButton)
+        self.assertEqual(self.page(self.first)["artwork"], original)
+        self.assertEqual(self.tab.artwork.resolve_asset(self.first).read_bytes(), original_bytes)
+        self.assertIn(replacement_bytes, [Path(path).read_bytes() for path, _ in recent_type_images(self.root, "letter")])
         self.assertFalse(self.tab.restore_artwork_button.isVisible())
 
     def test_invalid_and_aborted_staging_leave_old_artwork_intact(self):

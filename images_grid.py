@@ -593,8 +593,8 @@ class ImageTab(_ImagesWorkspace):
             status = item.text().split("\n")[-1]
             if status == "Message empty":
                 status = "Ready"
-            restorable = not page["artwork"].get("asset") and bool(page["recovery"].get("cleared_artwork", {}).get("asset"))
-            if restorable:
+            restorable = self.artwork.can_restore_image(page["id"])
+            if restorable and not page["artwork"].get("asset"):
                 status = "Artwork cleared"
             item.setData(QtCore.Qt.UserRole+2, status)
             item.setData(QtCore.Qt.UserRole+3, PAGE_TYPES[page["type"]].label)

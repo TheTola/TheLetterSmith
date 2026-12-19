@@ -179,7 +179,89 @@ class _ImageImportWorker(QtCore.QObject):
             self.finished.emit()
 
 
-class StockImageDialog(QtWidgets.QDialog):
+class _BrowseArtworkButton(QtWidgets.QPushButton):
+    file_dropped = Signal(object)
+    _suffixes = (".png", ".jpg", ".jpeg", ".bmp", ".gif")
+    image_filter = "Images (" + " ".join(f"*{suffix}" for suffix in _suffixes) + ")"
+
+    def __init__(self):
+        super().__init__("Drop an image here\nBrowse Files…")
+        self.setObjectName("ArtworkDropTarget")
+        self.setAccessibleName("Browse for artwork or drop an image here")
+        self.setAcceptDrops(True)
+        self.setAutoDefault(False)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.setProperty("dialogAction", True)
+        self.setProperty("dialogRole", "secondary")
+
+    @classmethod
+    def _dropped_image(cls, mime_data) -> Path | None:
+        for url in mime_data.urls():
+            if url.isLocalFile():
+                path = Path(url.toLocalFile())
+                if path.suffix.casefold() in cls._suffixes and path.is_file():
+                    return path
+        return None
+
+    def dragEnterEvent(self, event):
+        if self._dropped_image(event.mimeData()) is None:
+            event.ignore()
+        else:
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        path = self._dropped_image(event.mimeData())
+        if path is None:
+            event.ignore()
+        else:
+            self.file_dropped.emit(path)
+            event.acceptProposedAction()
+
+
+class _StockArtworkDelegate(QtWidgets.QStyledItemDelegate):
+    number_role = int(QtCore.Qt.UserRole) + 1
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        number = index.data(self.number_role)
+        if number is None:
+            return
+        label = str(number)
+        rect = QtCore.QRect(
+            option.rect.left() + 9,
+            option.rect.top() + 9,
+            option.fontMetrics.horizontalAdvance(label) + 8,
+            option.fontMetrics.height() + 4,
+        )
+        painter.save()
+        painter.setFont(option.font)
+        painter.fillRect(rect, option.palette.base())
+        painter.setPen(option.palette.text().color())
+        painter.drawText(rect, QtCore.Qt.AlignCenter, label)
+        painter.restore()
+
+
+class _StockArtworkList(QtWidgets.QListWidget):
+    def __init__(self):
+        super().__init__()
+        self.setItemDelegate(_StockArtworkDelegate(self))
+
+    def viewportEvent(self, event):
+        if event.type() == QtCore.QEvent.Resize:
+            # Leave one pixel so the fourth cell fits before QListView wraps.
+            width = min(144, max(60, (event.size().width() - 1) // 4))
+            if width != self.gridSize().width():
+                self.setGridSize(QtCore.QSize(width, 164))
+                self.setIconSize(QtCore.QSize(width - 28, 120))
+        return super().viewportEvent(event)
+
+
+class StockImageDialog(LetterSmithDialog):
+    _FIT_WIDTH = 208
+
     def __init__(
         self,
         title: str,
@@ -196,24 +278,40 @@ class StockImageDialog(QtWidgets.QDialog):
         all_stock_labels: tuple[str, ...] = (),
         stock_thumbnails: dict[Path, Path] | None = None,
         stock_themes=(),
+        stock_categories=(),
+        allow_complete_theme: bool = True,
     ) -> None:
-        super().__init__(parent)
+        heading = f"Choose {title} artwork"
+        super().__init__(parent, title=heading, width=380, modal=False)
         self._stock_thumbnails = stock_thumbnails or {}
+        self._stock_numbers = {
+            path: number for number, path in enumerate(all_stock_paths or image_paths, start=1)
+        }
         self._chosen_theme = None
-        self._themes_widget = None
+        self._theme_choice = None
+        self._theme_for_artwork = {}
+        self._stock_theme_for_artwork = {}
+        if stock_themes:
+            from stock_theme_catalog import ROLES
+
+            self._stock_theme_for_artwork = {
+                theme.artwork(role): theme for theme in stock_themes for role in ROLES
+            }
+            if allow_complete_theme:
+                self._theme_for_artwork = self._stock_theme_for_artwork
         self.setObjectName("StockImageTray")
-        self.setWindowTitle(f"Choose {title} artwork")
-        self.setAccessibleName(self.windowTitle())
+        self.setWindowTitle(heading)
         screen = parent.screen() if parent is not None else self.screen()
         available = screen.availableGeometry().size()
-        self.resize(min(760, available.width() - 32), min(475, available.height() - 60))
+        self.resize(min(1000, available.width() - 32), min(475, available.height() - 60))
         self._placement = placement
         self._candidate: Path | None = None
         self._candidate_image = QtGui.QImage()
         self._browsed_path: Path | None = None
-        self._open_browser = allow_browse and start_source == "browse"
+        self._browse_tab = None
+        self._browse_drop_target = None
 
-        layout = QtWidgets.QVBoxLayout(self)
+        layout = self.content_layout
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
         content = QtWidgets.QHBoxLayout()
@@ -230,99 +328,133 @@ class StockImageDialog(QtWidgets.QDialog):
             self._recent_images.hide()
         self.sources.addTab(recent, "Recent")
 
-        stock = QtWidgets.QWidget()
-        stock_layout = QtWidgets.QVBoxLayout(stock)
-        stock_labels = stock_labels or tuple(f"{title} {index+1}" for index in range(len(image_paths)))
-        self._images = self._make_image_list(image_paths, stock_labels)
+        self._stock_tab = QtWidgets.QWidget()
+        stock_layout = QtWidgets.QVBoxLayout(self._stock_tab)
+        self._images = self._make_image_list(image_paths, stock_labels, view=_StockArtworkList())
         self._images.setAccessibleName("Stock artwork")
         stock_layout.addWidget(self._images, 1)
-        if not image_paths and not all_stock_paths:
-            empty = QtWidgets.QLabel("No stock artwork available.")
-            empty.setAlignment(QtCore.Qt.AlignCenter)
-            stock_layout.addWidget(empty, 1)
-            self._images.hide()
+        self.stock_empty = QtWidgets.QLabel()
+        self.stock_empty.setAlignment(QtCore.Qt.AlignCenter)
+        self.stock_empty.setWordWrap(True)
+        self.stock_empty.hide()
+        stock_layout.addWidget(self.stock_empty)
         all_stock = QtWidgets.QCheckBox("All stock images")
         if all_stock_paths:
             all_stock.setChecked(not image_paths)
             stock_layout.addWidget(all_stock)
-        stock_search = QtWidgets.QLineEdit()
+        self.stock_search = stock_search = QtWidgets.QLineEdit()
+        stock_search.setObjectName("LetterSmithDialogInput")
         stock_search.setPlaceholderText("Search stock images")
         stock_search.setAccessibleName("Search stock images")
+        search_row = QtWidgets.QHBoxLayout()
+        search_row.addWidget(stock_search, 1)
+        self.category_filters = None
+        used_categories = {identity for theme in stock_themes for identity in theme.categories}
+        categories = tuple(category for category in stock_categories if category.identity in used_categories)
+        if categories:
+            from stock_category_filters import StockCategoryFilters
+
+            self.category_filters = StockCategoryFilters(categories, self._stock_tab)
+            search_row.addWidget(self.category_filters)
+            stock_layout.insertWidget(0, self.category_filters.panel)
+            self.category_filters.expandedChanged.connect(self._resize_category_panel)
         if stock_themes:
-            stock_layout.insertWidget(0, stock_search)
+            stock_layout.insertLayout(0, search_row)
+        else:
+            stock_search.hide()
+        self.stock_results = QtWidgets.QLabel()
+        self.stock_results.setAccessibleName("Stock artwork results")
+        self.stock_results.setWordWrap(True)
+        if stock_themes:
+            stock_layout.insertWidget(2 if categories else 1, self.stock_results)
+        else:
+            self.stock_results.hide()
 
         def show_stock(*_args):
+            from stock_theme_catalog import theme_matches_categories
+
             paths, labels = ((all_stock_paths, all_stock_labels) if all_stock.isChecked()
                              else (image_paths, stock_labels))
             query = stock_search.text().strip().casefold()
+            selected = self.category_filters.selected_categories if self.category_filters else ()
+            match = self.category_filters.match_mode if self.category_filters else "all"
+            category_names = {category.identity: category.name for category in categories}
             matches = [(path, labels[n] if n < len(labels) else path.stem)
                        for n, path in enumerate(paths)]
-            matches = [(path, label) for path, label in matches if query in label.casefold()]
-            self._fill_image_list(self._images, [p for p, _ in matches], [label for _, label in matches])
+            filtered = []
+            for path, label in matches:
+                theme = self._stock_theme_for_artwork.get(path)
+                if selected and (theme is None or not theme_matches_categories(theme, selected, match=match)):
+                    continue
+                tag_names = " ".join(category_names.get(identity, identity) for identity in theme.categories) if theme else ""
+                if query in f"{label} {tag_names}".casefold() or query == str(self._stock_numbers.get(path, "")):
+                    filtered.append((path, label))
+            current = self._images.currentItem()
+            previous = current.data(QtCore.Qt.UserRole) if current else None
+            blocker = QtCore.QSignalBlocker(self._images)
+            self._fill_image_list(self._images, [p for p, _ in filtered], [label for _, label in filtered])
+            for number in range(self._images.count()):
+                if self._images.item(number).data(QtCore.Qt.UserRole) == previous:
+                    self._images.setCurrentRow(number)
+                    break
+            del blocker
+            selected_names = ", ".join(category_names[identity] for identity in selected)
+            summary = selected_names if len(selected_names) <= 70 else selected_names[:67] + "..."
+            self.stock_results.setText(
+                f"{len(filtered)} of {len(paths)} stock images" + (f" · {summary}" if summary else "")
+            )
+            self.stock_results.setToolTip(selected_names)
+            self.stock_results.setAccessibleDescription(selected_names)
+            self.stock_empty.setText(
+                "No stock images match. Try another search or clear categories."
+                if paths else "No stock artwork available."
+            )
+            self.stock_empty.setVisible(not filtered)
+            self._images.setVisible(bool(filtered))
+            if hasattr(self, "apply_button"):
+                self._source_changed()
 
         all_stock.toggled.connect(show_stock)
         stock_search.textChanged.connect(show_stock)
-        if all_stock.isChecked():
-            show_stock()
-        self.sources.addTab(stock, "Stock")
+        if self.category_filters:
+            self.category_filters.changed.connect(show_stock)
+        show_stock()
+        self.sources.addTab(self._stock_tab, "Stock")
         if allow_browse:
-            files = QtWidgets.QWidget()
-            files_layout = QtWidgets.QVBoxLayout(files)
-            files_layout.addStretch()
-            browse = QtWidgets.QPushButton("Browse Files…")
-            browse.setAutoDefault(False)
-            browse.clicked.connect(self._browse)
-            files_layout.addWidget(browse, 0, QtCore.Qt.AlignHCenter)
-            files_layout.addStretch()
-            self.sources.addTab(files, "Browse Files")
+            self._browse_tab = QtWidgets.QWidget()
+            files_layout = QtWidgets.QVBoxLayout(self._browse_tab)
+            self._browse_drop_target = _BrowseArtworkButton()
+            self._browse_drop_target.clicked.connect(self._browse)
+            self._browse_drop_target.file_dropped.connect(self._select_browsed_artwork)
+            files_layout.addWidget(self._browse_drop_target)
+            self.sources.addTab(self._browse_tab, "Browse Files")
 
-        if stock_themes:
-            from stock_theme_catalog import ROLES
-
-            self._themes_widget = QtWidgets.QWidget()
-            theme_layout = QtWidgets.QVBoxLayout(self._themes_widget)
-            theme_search = QtWidgets.QLineEdit()
-            theme_search.setPlaceholderText("Search complete themes")
-            theme_search.setAccessibleName("Search complete themes")
-            theme_layout.addWidget(theme_search)
-            paths = tuple(theme.artwork("cover") for theme in stock_themes)
-            labels = tuple(f"{theme.identity} {theme.name}" for theme in stock_themes)
-            self._theme_by_cover = dict(zip(paths, stock_themes))
-            self._theme_images = self._make_image_list(paths, labels)
-            self._theme_images.setAccessibleName("Complete themes")
-            theme_layout.addWidget(self._theme_images, 1)
-            self._theme_images.currentItemChanged.connect(self._source_changed)
-
-            def filter_themes(query):
-                matches = [(p, label) for p, label in zip(paths, labels)
-                           if query.strip().casefold() in label.casefold()]
-                self._fill_image_list(self._theme_images, [p for p, _ in matches],
-                                      [label for _, label in matches])
-
-            theme_search.textChanged.connect(filter_themes)
-            self.sources.addTab(self._themes_widget, "Complete Themes")
-            self._theme_roles = ROLES
-
-        view = QtWidgets.QVBoxLayout()
-        self.fit_title = QtWidgets.QLabel("Page Fit")
+        fit_panel = QtWidgets.QWidget()
+        fit_panel.setFixedWidth(self._FIT_WIDTH)
+        view = QtWidgets.QVBoxLayout(fit_panel)
+        view.setContentsMargins(0, 0, 0, 0)
+        self.fit_title = QtWidgets.QLabel()
+        self.fit_title.setObjectName("LetterSmithDialogMessage")
+        self.fit_title.setTextFormat(QtCore.Qt.PlainText)
+        self.fit_title.setWordWrap(True)
         view.addWidget(self.fit_title)
         self.fit_preview = QtWidgets.QLabel("Select an image")
         self.fit_preview.setAccessibleName("Artwork fit preview")
         self.fit_preview.setAlignment(QtCore.Qt.AlignCenter)
-        self.fit_preview.setMinimumSize(220, 220)
+        self.fit_preview.setMinimumHeight(220)
         self.fit_preview.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
         self.fit_preview.installEventFilter(self)
-        self.fit_preview.setStyleSheet("background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 6px;")
+        self.fit_preview.setStyleSheet(
+            f"background:{self.colors['control_background']};color:{self.colors['text']};"
+            f"border:1px solid {self.colors['border']};border-radius:6px;"
+        )
         view.addWidget(self.fit_preview, 1)
-        self.fit_note = QtWidgets.QLabel()
-        self.fit_note.setTextFormat(QtCore.Qt.PlainText)
-        self.fit_note.setWordWrap(True)
-        self.fit_note.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
-        view.addWidget(self.fit_note)
-        content.addLayout(view, 1)
+        content.addWidget(fit_panel)
 
-        actions = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
-        self.apply_button = actions.addButton("Apply Artwork", QtWidgets.QDialogButtonBox.AcceptRole)
+        actions = QtWidgets.QDialogButtonBox()
+        self.apply_button = self._action_button("Apply Artwork", "primary")
+        actions.addButton(self.apply_button, QtWidgets.QDialogButtonBox.AcceptRole)
+        actions.addButton(self._action_button("Cancel", "secondary"), QtWidgets.QDialogButtonBox.RejectRole)
         actions.accepted.connect(self.accept)
         actions.rejected.connect(self.reject)
         layout.addWidget(actions)
@@ -333,7 +465,8 @@ class StockImageDialog(QtWidgets.QDialog):
         self.sources.setCurrentIndex(min(initial_tab, self.sources.count() - 1))
         self._source_changed()
         self.setStyleSheet(
-            "QPushButton{min-height:28px;padding:2px 12px;}"
+            self.styleSheet()
+            + "QPushButton#ArtworkDropTarget{padding:10px;border-style:dashed;}"
             "QListWidget{background:transparent;border:none;}"
             "QListWidget::item{background:palette(base);border:1px solid palette(mid);"
             "border-radius:8px;padding:5px;margin:3px;color:palette(text);}"
@@ -342,12 +475,18 @@ class StockImageDialog(QtWidgets.QDialog):
             "background:palette(alternate-base);color:palette(text);}"
         )
 
+    def _resize_category_panel(self, expanded):
+        available = self.screen().availableGeometry().height() - 60
+        self.resize(self.width(), min(640 if expanded else 475, available))
+
     def _make_image_list(
         self,
         paths: tuple[Path, ...],
         labels: tuple[str, ...] = (),
+        *,
+        view: QtWidgets.QListWidget | None = None,
     ) -> QtWidgets.QListWidget:
-        images = QtWidgets.QListWidget()
+        images = view if view is not None else QtWidgets.QListWidget()
         font = QtGui.QFont(self.font())
         font.setPointSizeF(max(9, font.pointSizeF()))
         images.setFont(font)
@@ -374,59 +513,33 @@ class StockImageDialog(QtWidgets.QDialog):
             item = QtWidgets.QListWidgetItem(QIcon(str(thumb)), label)
             item.setData(QtCore.Qt.UserRole, str(path))
             item.setToolTip(label)
-            item.setData(QtCore.Qt.AccessibleTextRole, label)
+            number = self._stock_numbers.get(path) if isinstance(images, _StockArtworkList) else None
+            if number is not None:
+                item.setData(_StockArtworkDelegate.number_role, number)
+            item.setData(QtCore.Qt.AccessibleTextRole, label if number is None else f"{number}. {label}")
             images.addItem(item)
         if images.count():
             images.setCurrentRow(0)
 
     def _source_changed(self, *_args):
         self._chosen_theme = None
-        tab = self.sources.currentIndex()
-        if self._themes_widget is not None and self.sources.currentWidget() is self._themes_widget:
-            self._show_theme()
-            return
-        self.fit_title.setText("Page Fit")
-        self.apply_button.setText("Apply Artwork")
-        if self.sources.tabText(tab) == "Browse Files":
+        source = self.sources.currentWidget()
+        if source is self._browse_tab:
             self._show_candidate(self._browsed_path)
             return
-        images = self._recent_images if tab == 0 else self._images
+        images = self._images if source is self._stock_tab else self._recent_images
         item = images.currentItem()
-        self._show_candidate(Path(item.data(QtCore.Qt.UserRole)) if item is not None else None)
+        if item is None:
+            self._show_candidate(None)
+        else:
+            self._show_candidate(Path(item.data(QtCore.Qt.UserRole)), item.text())
 
-    def _show_theme(self):
-        self._candidate = None
-        self._candidate_image = QtGui.QImage()
-        self.fit_title.setText("Four-page theme preview")
-        self.apply_button.setText("Apply Theme")
-        item = self._theme_images.currentItem()
-        theme = self._theme_by_cover.get(Path(item.data(QtCore.Qt.UserRole))) if item else None
-        self._chosen_theme = theme
-        self.apply_button.setEnabled(theme is not None)
-        self.fit_note.setText("Cover · Illustration · Writing background · Final backdrop" if theme else "")
-        if theme is None:
-            self.fit_preview.setText("Select a theme")
-            return
-        cell_width = 101
-        frame = QtGui.QPixmap(2 * cell_width + 8, 304)
-        frame.fill(self.palette().color(QtGui.QPalette.Window))
-        with QtGui.QPainter(frame) as painter:
-            painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
-            for index, role in enumerate(self._theme_roles):
-                img = QtGui.QPixmap(str(theme.thumbnail(role)))
-                painter.drawPixmap(QtCore.QRect(index % 2 * (cell_width + 8),
-                                                index // 2 * 154, cell_width, 150), img)
-        available = self.fit_preview.contentsRect().size()
-        if available.isValid():
-            frame = frame.scaled(available.boundedTo(frame.size()), QtCore.Qt.KeepAspectRatio,
-                                 QtCore.Qt.SmoothTransformation)
-        self.fit_preview.setPixmap(frame)
-
-    def _show_candidate(self, path):
+    def _show_candidate(self, path: Path | None, name: str = ""):
         self._candidate = None
         self._candidate_image = QtGui.QImage()
         self.apply_button.setEnabled(False)
-        self.fit_note.clear()
+        self.fit_title.setText((name or path.stem) if path is not None else "")
+        self.fit_title.setVisible(path is not None)
         if path is None:
             self.fit_preview.setText("Select an image")
             return
@@ -450,8 +563,8 @@ class StockImageDialog(QtWidgets.QDialog):
         canvas = QtCore.QSizeF(image.size())
         if placement:
             canvas = QtCore.QSizeF(placement["canvas"]["width"], placement["canvas"]["height"])
-        bounds = self.fit_preview.contentsRect().size().boundedTo(QtCore.QSize(340, 340))
-        bounds = bounds.expandedTo(QtCore.QSize(220, 220)) - QtCore.QSize(16, 16)
+        bounds = QtCore.QSize(self._FIT_WIDTH, min(340, max(220, self.fit_preview.contentsRect().height())))
+        bounds -= QtCore.QSize(16, 16)
         frame_size = canvas.scaled(QtCore.QSizeF(bounds), QtCore.Qt.KeepAspectRatio)
         frame_width, frame_height = max(1, round(frame_size.width())), max(1, round(frame_size.height()))
         cover = placement and placement["fit"] == "cover"
@@ -469,41 +582,60 @@ class StockImageDialog(QtWidgets.QDialog):
         painter.drawRect(frame.rect().adjusted(0, 0, -1, -1))
         painter.end()
         self.fit_preview.setPixmap(frame)
-        fit = "Crop to fill" if cover else "Fit inside page" if placement else "Original proportions"
-        self.fit_note.setText(f"{fit} · {self._candidate.name}")
 
     def eventFilter(self, watched, event):
-        if watched is self.fit_preview and event.type() == QtCore.QEvent.Resize:
-            if self._chosen_theme is not None:
-                self._show_theme()
-            elif self._candidate is not None:
-                self._fit_candidate()
+        if watched is self.fit_preview and event.type() == QtCore.QEvent.Resize and self._candidate is not None:
+            self._fit_candidate()
         return super().eventFilter(watched, event)
 
     def _browse(self) -> None:
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Browse for Artwork", _downloads_directory(), "Images (*.png *.jpg *.jpeg *.bmp *.gif)",
+            self, "Browse for Artwork", _downloads_directory(), _BrowseArtworkButton.image_filter,
         )
         if path:
-            self._browsed_path = Path(path)
-            self._source_changed()
+            self._select_browsed_artwork(Path(path))
+
+    def _select_browsed_artwork(self, path: Path) -> None:
+        self._browsed_path = path
+        self._source_changed()
 
     def selected_path(self) -> Path | None:
-        return self._candidate if self.result() == QtWidgets.QDialog.Accepted else None
+        return self._candidate if self.result() == QtWidgets.QDialog.Accepted and self._chosen_theme is None else None
 
     def selected_theme(self):
         return self._chosen_theme if self.result() == QtWidgets.QDialog.Accepted else None
 
     def accept(self) -> None:
-        if self._candidate is not None or self._chosen_theme is not None:
-            super().accept()
+        if self._candidate is None or self._theme_choice is not None:
+            return
+        if self.sources.currentWidget() is self._stock_tab and (theme := self._theme_for_artwork.get(self._candidate)):
+            choice = LetterSmithConfirmationDialog(
+                self,
+                title="Apply Artwork",
+                question=f"Apply this image, or replace the artwork on all four pages with {theme.name}?",
+                primary_text="This image",
+                secondary_text="Complete theme",
+                secondary_accepts=True,
+                click_outside_dismiss=True,
+                width=430,
+            )
+            choice.message_label.setTextFormat(QtCore.Qt.PlainText)
+            choice.primary_button.setDefault(True)
+            self._theme_choice = choice
+            try:
+                if choice.exec() != QtWidgets.QDialog.Accepted:
+                    return
+                if choice.choice == "secondary":
+                    self._chosen_theme = theme
+            finally:
+                self._theme_choice = None
+                choice.deleteLater()
+        super().accept()
 
-    def showEvent(self, event: QtGui.QShowEvent) -> None:
-        super().showEvent(event)
-        self._source_changed()
-        if self._open_browser:
-            self._open_browser = False
-            QtCore.QTimer.singleShot(0, self, self._browse)
+    def reject(self) -> None:
+        if self._theme_choice is not None:
+            self._theme_choice.reject()
+        super().reject()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 """Selected-page Images editor over the shared canonical project session."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import threading
 
@@ -17,6 +18,8 @@ from page_artwork import PageArtworkController
 from recent_media import recent_type_images, remember_type_image
 from ui_theme import apply_tab_heading_style
 
+
+_LOGGER = logging.getLogger(__name__)
 
 TYPE_HELP = {
     "cover": "Opening illustration with the Cover artwork prompt.",
@@ -56,14 +59,16 @@ class _ImportWorker(QtCore.QObject):
     failed = QtCore.Signal(str)
     finished = QtCore.Signal()
 
-    def __init__(self, artwork, source, cancelled, holder):
+    def __init__(self, prepare, cancelled, holder):
         super().__init__()
-        self.artwork, self.source, self.cancelled, self.holder = artwork, source, cancelled, holder
+        self.prepare, self.cancelled, self.holder = prepare, cancelled, holder
 
     @QtCore.Slot()
     def run(self):
         try:
-            result = self.artwork.stage_import(self.source)
+            result = self.prepare(self.cancelled.is_set)
+            if result is None:
+                return
             if self.cancelled.is_set():
                 result.abort()
             else:
@@ -105,11 +110,13 @@ class ImageTab(QtWidgets.QWidget):
         self._thumbnail_cache = {}
         self._asset_warnings = {}
         self._preview_key = None
+        self._artwork_picker = None
         self._image_import_thread = None
         self._image_import_worker = None
         self._import_holder = {}
         self._import_cancelled = threading.Event()
         self._pending_target = None
+        self._pending_theme_targets = ()
         self._pending_index = 0
         self._tab_active = False
         self._resource_timer = QtCore.QTimer(self)
@@ -344,6 +351,7 @@ class ImageTab(QtWidgets.QWidget):
         if self._shutdown or event.session_id != self.session.session_id:
             return
         if event.kind == "project_replaced":
+            self._close_artwork_picker()
             self._import_cancelled.set()
             self._name_dirty = False
             self._undo.clear()
@@ -607,6 +615,7 @@ class ImageTab(QtWidgets.QWidget):
             if answer != QtWidgets.QMessageBox.Yes:
                 return False
         def remove(model, identity):
+            self.artwork.remember_current_image(identity)
             self._undo.append(model.delete_page(identity))
         if not self.session.apply_result(target, remove):
             return False
@@ -657,10 +666,13 @@ class ImageTab(QtWidgets.QWidget):
         self._pending_target = target
         page = self.session.project.get_page(page_id)
         self._pending_index = PAGE_INDICES.get(page["recovery"].get("legacy_key"), 0)
+        return self._start_import(lambda _cancelled: self.artwork.stage_import(source_path), "Processing image…")
+
+    def _start_import(self, prepare, status):
         self._import_cancelled = threading.Event()
         self._import_holder = {}
         thread = QtCore.QThread(self)
-        worker = _ImportWorker(self.artwork, source_path, self._import_cancelled, self._import_holder)
+        worker = _ImportWorker(prepare, self._import_cancelled, self._import_holder)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.prepared.connect(self._import_prepared, QtCore.Qt.QueuedConnection)
@@ -670,7 +682,7 @@ class ImageTab(QtWidgets.QWidget):
         thread.finished.connect(self._import_finished, QtCore.Qt.QueuedConnection)
         thread.finished.connect(thread.deleteLater)
         self._image_import_thread, self._image_import_worker = thread, worker
-        self.status.setText("Processing image…")
+        self.status.setText(status)
         thread.start()
         return True
 
@@ -684,21 +696,33 @@ class ImageTab(QtWidgets.QWidget):
             result.abort()
             return
         try:
+            if self._pending_theme_targets:
+                if self.artwork.apply_prepared_stock_theme(self._pending_theme_targets, result):
+                    self._commit("stock_theme")
+                else:
+                    self._import_failed("The letter changed before the theme could be applied. Try again.")
+                return
+            recent_kind = None
+            source_label = result.source_path.name
+            try:
+                stock_root = application_paths(self.project_root).stock_root.resolve()
+                if self.session.target_is_current(target) and not result.source_path.is_relative_to(stock_root):
+                    recent_kind = self.session.project.get_page(target.page_id)["type"]
+                    # Archiving the previous artwork can evict the chosen Recent.
+                    source_label = next((label for source, label in recent_type_images(self.project_root, recent_kind)
+                                         if Path(source) == result.source_path), source_label)
+            except (OSError, ValueError):
+                _LOGGER.exception("Could not read the recent artwork label")
             if not self.artwork.apply_import(target, result):
                 self._import_failed("The original page changed or its project was replaced; image discarded.")
                 return
             self._commit("image_imported")
             path = str(self.artwork.resolve_asset(target.page_id))
             try:
-                kind = self.session.project.get_page(target.page_id)["type"]
-                label = next((label for source, label in recent_type_images(self.project_root, kind)
-                              if Path(source) == result.source_path), result.source_path.name)
-                remember_type_image(self.project_root, kind, path, label)
+                if recent_kind is not None:
+                    remember_type_image(self.project_root, recent_kind, path, source_label)
             except (OSError, ValueError):
-                # History is a convenience cache; a failure cannot roll back a
-                # successfully validated canonical artwork change.
-                import logging
-                logging.getLogger(__name__).exception("Could not retain recent page artwork")
+                _LOGGER.exception("Could not retain recent page artwork")
             self.image_import_completed.emit(self._pending_index, path, "")
             self.artwork_import_completed.emit(target.page_id, path, "")
         except Exception as error:
@@ -709,6 +733,8 @@ class ImageTab(QtWidgets.QWidget):
     def _import_failed(self, message):
         if not self._shutdown:
             self.status.setText(message)
+            if self._pending_theme_targets:
+                return
             identity = self._pending_target.page_id if self._pending_target else ""
             self.image_import_completed.emit(self._pending_index, "", message)
             self.artwork_import_completed.emit(identity, "", message)
@@ -723,6 +749,7 @@ class ImageTab(QtWidgets.QWidget):
         thread.wait()
         self._image_import_thread = None
         self._image_import_worker = None
+        self._pending_theme_targets = ()
         result = self._import_holder.pop("result", None)
         if result is not None:
             result.abort()
@@ -735,6 +762,12 @@ class ImageTab(QtWidgets.QWidget):
 
     def _choose_images(self, *, start_source=None):
         from Image_tab import StockImageDialog, STOCK_IMAGE_FILES
+        if self._shutdown:
+            return
+        if self._artwork_picker is not None:
+            self._artwork_picker.raise_()
+            self._artwork_picker.activateWindow()
+            return
         self._prepare_page_operation()
         identity = self.session.selected_page_id
         if identity is None:
@@ -742,22 +775,23 @@ class ImageTab(QtWidgets.QWidget):
         target = self.artwork.capture_target(identity)
         page = self.session.project.get_page(identity)
         slot = PAGE_TYPES[page["type"]].artwork_template
-        from stock_theme_catalog import ROLES, ROLE_LABELS, load_stock_themes
+        from stock_theme_catalog import ROLES, load_stock_categories, load_stock_themes
 
         paths = application_paths(self.project_root)
-        stock_root = paths.stock_images_root
-        directory = stock_root / slot
-        legacy = tuple(path for name in STOCK_IMAGE_FILES[PAGE_INDICES[slot]] if (path := directory / name).is_file())
-        legacy_all = tuple(path for path in sorted(stock_root.rglob("*"))
-                           if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".bmp"})
         themes = load_stock_themes(paths.stock_root / "themes")
-        files = legacy + tuple(theme.artwork(slot) for theme in themes)
-        labels = tuple(path.stem for path in legacy) + tuple(f"{theme.identity} {theme.name}" for theme in themes)
-        all_files = legacy_all + tuple(theme.artwork(role) for theme in themes for role in ROLES)
-        all_labels = tuple(path.stem for path in legacy_all) + tuple(
-            f"{theme.identity} {theme.name} · {ROLE_LABELS[role]}" for theme in themes for role in ROLES)
-        thumbs = {theme.artwork(role): theme.thumbnail(role) for theme in themes for role in ROLES}
-        theme_targets = tuple(self.artwork.capture_target(p["id"]) for p in self.session.project.pages)
+        categories = load_stock_categories(paths.stock_root / "themes")
+        if themes:
+            files = tuple(theme.artwork(slot) for theme in themes)
+            labels = tuple(theme.name for theme in themes)
+        else:
+            directory = paths.stock_images_root / slot
+            files = tuple(path for name in STOCK_IMAGE_FILES[PAGE_INDICES[slot]] if (path := directory / name).is_file())
+            labels = tuple(path.stem for path in files)
+        thumbs = {theme.artwork(slot): theme.thumbnail(slot) for theme in themes}
+        pages = self.session.project.pages
+        roles = {PAGE_TYPES[page["type"]].artwork_template for page in pages}
+        allow_complete_theme = len(pages) == len(ROLES) and roles == set(ROLES)
+        theme_targets = tuple(self.artwork.capture_target(p["id"]) for p in pages) if allow_complete_theme else ()
         recent = tuple((Path(value), label) for value, label in recent_type_images(self.project_root, page["type"])
                        if Path(value).is_file())
         # Import clears page-local placement and inherits the layout of this page.
@@ -769,21 +803,36 @@ class ImageTab(QtWidgets.QWidget):
         dialog = StockImageDialog(page["name"] or PAGE_TYPES[page["type"]].label, files, self, allow_browse=True,
                                   recent_paths=tuple(path for path, label in recent),
                                   recent_labels=tuple(label for path, label in recent),
-                                  all_stock_paths=all_files, start_source=start_source, placement=placement,
-                                  stock_labels=labels, all_stock_labels=all_labels, stock_thumbnails=thumbs,
-                                  stock_themes=themes)
-        try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
-                return
-            if theme := dialog.selected_theme():
-                self._apply_stock_theme(theme, theme_targets)
-            elif path := dialog.selected_path():
-                if not self.session.target_is_current(target):
-                    self.status.setText("The original page changed while the artwork picker was open.")
+                                  start_source=start_source, placement=placement, stock_labels=labels,
+                                  stock_thumbnails=thumbs, stock_themes=themes, stock_categories=categories,
+                                  allow_complete_theme=allow_complete_theme)
+        self._artwork_picker = dialog
+
+        def finish(result):
+            try:
+                if self._artwork_picker is not dialog:
                     return
-                self.import_image(identity, str(path), target=target)
-        finally:
-            dialog.deleteLater()
+                self._artwork_picker = None
+                if result != QtWidgets.QDialog.Accepted:
+                    return
+                if theme := dialog.selected_theme():
+                    self._run(lambda: self._apply_stock_theme(theme, theme_targets))
+                elif path := dialog.selected_path():
+                    if not self.session.target_is_current(target):
+                        self.status.setText("The original page changed while the artwork picker was open.")
+                        return
+                    self._run(lambda: self.import_image(identity, str(path), target=target))
+            finally:
+                dialog.deleteLater()
+
+        dialog.finished.connect(finish)
+        dialog.show()
+
+    def _close_artwork_picker(self):
+        dialog = self._artwork_picker
+        if dialog is not None:
+            self._artwork_picker = None
+            dialog.reject()
 
     def _apply_stock_theme(self, theme, targets):
         from stock_theme_catalog import ROLES
@@ -797,30 +846,15 @@ class ImageTab(QtWidgets.QWidget):
             return False
         by_role = {PAGE_TYPES[page["type"]].artwork_template: page for page in pages}
         if len(pages) != 4 or set(by_role) != set(ROLES):
-            QtWidgets.QMessageBox.information(self, "Complete Themes",
-                "A complete theme needs one Cover, one Illustration, one Letter and one End Page. "
-                "For other layouts, pick stock artwork one page at a time.")
+            self.status.setText("A complete theme needs one page of each type.")
             return False
-        if any(page["artwork"].get("asset") for page in pages):
-            answer = QtWidgets.QMessageBox.question(self, "Apply Complete Theme",
-                f"Replace this letter's four page images with {theme.name}? "
-                "The message, page layout and sound won’t change.",
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel,
-                QtWidgets.QMessageBox.Cancel)
-            if answer != QtWidgets.QMessageBox.Yes:
-                return False
         files = {by_role[role]["id"]: theme.artwork(role) for role in ROLES}
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-        try:
-            if not self.artwork.apply_stock_theme(targets, files):
-                self.status.setText("The letter changed before the theme could be applied. Try again.")
-                return False
-            return self._commit("stock_theme")
-        except (OSError, ValueError, RuntimeError) as error:
-            self.status.setText(f"Could not apply theme: {error}")
-            return False
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
+        self._pending_target = targets[0]
+        self._pending_theme_targets = targets
+        return self._start_import(
+            lambda cancelled: self.artwork.stage_stock_theme(files, cancelled=cancelled),
+            f"Applying {theme.name}…",
+        )
 
     def _set_animation_mode(self):
         self._prepare_page_operation()
@@ -958,6 +992,7 @@ class ImageTab(QtWidgets.QWidget):
         self.pwrite_fab.apply_theme_assets(theme_service, self.project_root)
 
     def prepare_for_project_restore(self, timeout_ms=5000):
+        self._close_artwork_picker()
         self._resource_timer.stop()
         self.flush_pending_edits()
         if not self._stop_import(timeout_ms):
@@ -978,6 +1013,7 @@ class ImageTab(QtWidgets.QWidget):
     def shutdown(self, timeout_ms=5000):
         if self._shutdown:
             return True
+        self._close_artwork_picker()
         self.flush_pending_edits()
         if not self._stop_import(timeout_ms):
             return False

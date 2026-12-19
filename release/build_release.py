@@ -469,12 +469,21 @@ def _validate_stock_resources() -> None:
         except Exception as error:
             raise ReleaseValidationError(f"Unreadable stock PNG: {path}") from error
 
-    from stock_theme_catalog import ROLES, load_stock_themes
+    from stock_theme_catalog import (
+        CATEGORIES_FILENAME,
+        ROLES,
+        load_stock_categories,
+        load_stock_themes,
+    )
 
     theme_root = root / "themes"
     try:
+        category_path = theme_root / CATEGORIES_FILENAME
+        if not category_path.is_file():
+            raise ValueError("Missing stock theme category metadata.")
+        load_stock_categories(theme_root, strict=True)
         themes = load_stock_themes(theme_root, strict=True)
-        expected = {theme_root / "catalog.json"}
+        expected = {theme_root / "catalog.json", category_path}
         for theme in themes:
             for role in ROLES:
                 for path, size in ((theme.artwork(role), (2048, 3072)),
@@ -1019,6 +1028,7 @@ def _validate_distribution(manifest: dict[str, Any]) -> Path:
     for relative in (
         "resources/stock/stock_manifest.json",
         "resources/stock/themes/catalog.json",
+        "resources/stock/themes/categories.json",
         "resources/stock/themes/001/cover.jpg",
         "resources/stock/themes/100/back.jpg",
         "resources/examples/example_letter/lettersmith-metadata.json",

@@ -22,6 +22,16 @@
       }
     },
     {
+      "id": "006",
+      "name": "Pastel Dreams",
+      "assets": {
+        "cover": "006/cover.jpg",
+        "letter": "006/letter.jpg",
+        "wall": "006/wall.jpg",
+        "back": "006/back.jpg"
+      }
+    },
+    {
       "id": "003",
       "name": "Vintage Correspondence",
       "assets": {
@@ -42,6 +52,16 @@
       }
     },
     {
+      "id": "010",
+      "name": "Royal Sapphire",
+      "assets": {
+        "cover": "010/cover.jpg",
+        "letter": "010/letter.jpg",
+        "wall": "010/wall.jpg",
+        "back": "010/back.jpg"
+      }
+    },
+    {
       "id": "005",
       "name": "Black & Gold",
       "assets": {
@@ -49,16 +69,6 @@
         "letter": "005/letter.jpg",
         "wall": "005/wall.jpg",
         "back": "005/back.jpg"
-      }
-    },
-    {
-      "id": "006",
-      "name": "Pastel Dreams",
-      "assets": {
-        "cover": "006/cover.jpg",
-        "letter": "006/letter.jpg",
-        "wall": "006/wall.jpg",
-        "back": "006/back.jpg"
       }
     },
     {
@@ -89,16 +99,6 @@
         "letter": "009/letter.jpg",
         "wall": "009/wall.jpg",
         "back": "009/back.jpg"
-      }
-    },
-    {
-      "id": "010",
-      "name": "Royal Sapphire",
-      "assets": {
-        "cover": "010/cover.jpg",
-        "letter": "010/letter.jpg",
-        "wall": "010/wall.jpg",
-        "back": "010/back.jpg"
       }
     },
     {
